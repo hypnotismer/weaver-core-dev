@@ -120,6 +120,8 @@ class ParticleTransformerSophonCLIPWrapper(torch.nn.Module):
         self.clip_share_token = clip_kw['share_token']
 
         assert self.clip_mode in ['clip-only', 'clip-with-cls', 'clip-with-gencls', 'clip-finetune', 'cls-only', 'gencls-only'], 'Invalid mode %s' % self.clip_mode
+        # last cls_blocks(+norm) embeddings, i.e. tensors that enter outer FCs; filled in eval
+        self._last_pre_fc = {}
         if self.clip_mode in ['clip-only', 'clip-with-cls', 'clip-with-gencls']:
 
             # remove FC in the model and use outer FC
@@ -156,6 +158,32 @@ class ParticleTransformerSophonCLIPWrapper(torch.nn.Module):
                 assert fc_params is not None, 'fc_params must be provided in "gen_model_kw" for clip-with-gencls mode'
                 self.gen_fc = FFN(input_dim=gen_model_kw['embed_dims'][-1], output_dim=kwargs['num_classes'], fc_params=gen_fc_params, bias_last=True)
 
+            # clip-only 监视用分类头：挂在 mod 编码器输出上，不参与 CLIP 反传
+            self.mod_probe_fc = None
+            self.probe_start_epoch = clip_kw.get('probe_start_epoch', None)
+            self.probe_samples = int(clip_kw.get('probe_samples', 0) or 0)
+            self.probe_samples_val = int(clip_kw.get('probe_samples_val', 0) or 0)
+            self._in_probe_train = False
+            self._probe_ready = False
+            self._probe_just_trained = False
+            if self.clip_mode == 'clip-only' and self.probe_start_epoch is not None and self.probe_samples > 0:
+                assert kwargs.get('num_classes'), 'num_classes must be provided for clip-only probe FC'
+                probe_fc_params = clip_kw.get('probe_fc_params', None)
+                if probe_fc_params is None:
+                    probe_fc_params = fc_params if fc_params else [(512, 0.1)]
+                self.mod_probe_fc = FFN(
+                    input_dim=kwargs['embed_dims'][-1],
+                    output_dim=kwargs['num_classes'],
+                    fc_params=probe_fc_params,
+                    bias_last=True,
+                )
+                for p in self.mod_probe_fc.parameters():
+                    p.requires_grad = False
+                _logger.info(
+                    'clip-only monitor probe FC enabled: fc_params=%s, start_epoch=%s, samples=%s, samples_val=%s',
+                    probe_fc_params, self.probe_start_epoch, self.probe_samples, self.probe_samples_val,
+                )
+
         elif self.clip_mode in ['cls-only', 'clip-finetune']:
 
             self.mod = ParticleTransformer_dual_cls(**kwargs)
@@ -185,6 +213,40 @@ class ParticleTransformerSophonCLIPWrapper(torch.nn.Module):
     def no_weight_decay(self):
         return {'mod.cls_token', 'gen.cls_token'}
 
+    def _mod_encoder_feat(self, x_mod_out):
+        '''取 mod 编码器输出（分类监视头的输入），与 clip-with-cls 的主分支一致。'''
+        if isinstance(x_mod_out, tuple) and len(x_mod_out) == 2:
+            return x_mod_out[0]
+        if torch.is_tensor(x_mod_out) and x_mod_out.ndim == 3 and x_mod_out.size(1) == 2:
+            return x_mod_out[:, 0]
+        return x_mod_out
+
+    @staticmethod
+    def _last_cls_paths(x, prefix):
+        '''从 ParT 输出取出各路最后 cls_blocks(+norm) 表征，即进入外层 FC / proj 前。'''
+        out = {}
+        if isinstance(x, tuple) and len(x) == 2:
+            out['%s_cls' % prefix] = x[0]
+            out['%s_clip' % prefix] = x[1]
+        elif torch.is_tensor(x):
+            if x.ndim == 3 and x.size(1) == 2:
+                out['%s_cls' % prefix] = x[:, 0]
+                out['%s_clip' % prefix] = x[:, 1]
+            elif x.ndim == 2:
+                out[prefix] = x
+        return out
+
+    def _cache_pre_fc(self, x_mod_out=None, x_gen_out=None):
+        if self.training:
+            self._last_pre_fc = {}
+            return
+        pre_fc = {}
+        if x_mod_out is not None:
+            pre_fc.update(self._last_cls_paths(x_mod_out, 'mod'))
+        if x_gen_out is not None:
+            pre_fc.update(self._last_cls_paths(x_gen_out, 'gen'))
+        self._last_pre_fc = pre_fc
+
     def forward(self, *args):
         '''
             args: a list of inputs, provided by the YAML card. should be:
@@ -206,6 +268,7 @@ class ParticleTransformerSophonCLIPWrapper(torch.nn.Module):
 
             x_mod_out = self.mod(features, v=lorentz_vectors, mask=mask)
             x_gen_out = self.gen(gen_features, v=gen_lorentz_vectors, mask=gen_mask)
+            self._cache_pre_fc(x_mod_out=x_mod_out, x_gen_out=x_gen_out)
 
             # 工具函数：从可能的 (tensor or tuple or (bsz,2,dim)) 中取分类分支与对比分支
             def split_outputs(x):
@@ -311,6 +374,12 @@ class ParticleTransformerSophonCLIPWrapper(torch.nn.Module):
                     with torch.cuda.amp.autocast(enabled=False):
                         x_gen = self.gen_proj(x_gen_out.float())
 
+                # 监视头：CLIP 训练步不计算，避免和 contrastive 一起反传
+                if getattr(self, 'mod_probe_fc', None) is not None and (
+                        getattr(self, '_in_probe_train', False) or (
+                            (not self.training) and getattr(self, '_probe_ready', False))):
+                    logits = self.mod_probe_fc(self._mod_encoder_feat(x_mod_out))
+
         elif self.clip_mode in ['cls-only', 'clip-finetune']:
             points, features, lorentz_vectors, mask = args
             logits = self.mod(features, v=lorentz_vectors, mask=mask)
@@ -328,14 +397,23 @@ class ParticleTransformerSophonCLIPWrapper(torch.nn.Module):
 
 class CLIPLoss(torch.nn.Module):
     '''
-        Computes the CLIP loss and classification loss
+        Computes the CLIP loss and classification loss.
+
+        Contrastive term (inside alpha * loss_cont):
+          loss_cont = alpha1 * loss_r2g + alpha2 * loss_g2r
+          - loss_r2g: reco -> gen  (rows of x_mod @ x_gen.T)
+          - loss_g2r: gen  -> reco (rows of its transpose)
+        Defaults alpha1=alpha2=1 preserve the original symmetric CLIP cont loss.
+        Set alpha2=0 to drop gen->reco; set alpha1=0 to drop reco->gen.
     '''
 
-    def __init__(self, clip_mode=None, beta=1., alpha=1., soften=0., softenqcd=0.):
+    def __init__(self, clip_mode=None, beta=1., alpha=1., alpha1=1., alpha2=1., soften=0., softenqcd=0.):
         super().__init__()
         self.clip_mode = clip_mode
         self.beta = beta
         self.alpha = alpha
+        self.alpha1 = float(alpha1)  # weight of reco->gen inside cont loss
+        self.alpha2 = float(alpha2)  # weight of gen->reco inside cont loss
         self.soften = float(soften)
         self.softenqcd = float(softenqcd)
         assert 0. <= self.soften <= 1., 'soften must be in [0, 1], got %s' % str(self.soften)
@@ -409,13 +487,21 @@ class CLIPLoss(torch.nn.Module):
                 log_prob = F.log_softmax(logits_cont_2d, dim=1)
                 log_prob_t = F.log_softmax(logits_cont_2d_t, dim=1)
                 # use the row-normalized target distribution for both directions (do NOT transpose after normalization)
-                loss_cont = -(target * log_prob).sum(dim=1).mean() - (target * log_prob_t).sum(dim=1).mean()
+                loss_r2g = -(target * log_prob).sum(dim=1).mean()      # reco -> gen
+                loss_g2r = -(target * log_prob_t).sum(dim=1).mean()    # gen -> reco
             else:
                 indices = torch.arange(x_mod.size(0), device=x_mod.device) # (batch,)
-                loss_cont = F.cross_entropy(logits_cont_2d, indices) + F.cross_entropy(logits_cont_2d_t, indices)
+                loss_r2g = F.cross_entropy(logits_cont_2d, indices)    # reco -> gen
+                loss_g2r = F.cross_entropy(logits_cont_2d_t, indices)  # gen -> reco
+            loss_cont = self.alpha1 * loss_r2g + self.alpha2 * loss_g2r
         else:
+            loss_r2g = torch.tensor(0., device=labels.device)
+            loss_g2r = torch.tensor(0., device=labels.device)
             loss_cont = torch.tensor(0., device=labels.device)
 
+        # stash unweighted directional terms for optional logging
+        self._last_loss_r2g = loss_r2g.detach()
+        self._last_loss_g2r = loss_g2r.detach()
         loss = self.beta * loss_cls + self.alpha * loss_cont
         return loss, loss_cls, loss_cont
 
@@ -445,7 +531,12 @@ def get_model(data_config, **kwargs):
         # gen model kwargs
         gen_model_kw=dict(),
         # clip kwargs
-        clip_kw=dict()
+        clip_kw=dict(),
+        # clip-only 监视头：可用 -o probe_start_epoch / probe_samples / probe_samples_val 覆盖 clip_kw
+        probe_start_epoch=None,
+        probe_samples=0,
+        probe_samples_val=0,
+        eval_kw=dict(),
     )
     cfg['gen_model_kw'].update(
         input_dim=len(data_config.input_dicts.get('gen_features', [])),
@@ -480,6 +571,13 @@ def get_model(data_config, **kwargs):
         init_opts=dict(),
         beta=1., # loss weight for cls loss
         alpha=1., # loss weight for contrastive loss
+        alpha1=1., # weight of reco->gen inside cont loss
+        alpha2=1., # weight of gen->reco inside cont loss (set 0 to drop g2r)
+        # clip-only 监视分类头（不与 CLIP 同时训练）
+        probe_start_epoch=None,  # 该 epoch 结束后第一次训练监视头；None 关闭
+        probe_samples=0,  # 每个 epoch 结束后给监视头训练的样本量（单卡）
+        probe_samples_val=0,  # 监视头 val 样本量（单卡）；0 则跳过监视 val
+        probe_fc_params=None,  # None 则回退到顶层 fc_params，再回退 [(512, 0.1)]
     )
 
     # update configurations
@@ -504,6 +602,14 @@ def get_model(data_config, **kwargs):
     cfg.pop('label_cls_nodes', None)
     cfg.pop('label_stored', None)
 
+    # 顶层 -o probe_* 写入 clip_kw，避免传给 ParT
+    for key in ('probe_start_epoch', 'probe_samples', 'probe_samples_val'):
+        val = cfg.pop(key)
+        if key == 'probe_start_epoch' and val is not None:
+            cfg['clip_kw'][key] = val
+        elif key != 'probe_start_epoch' and val:
+            cfg['clip_kw'][key] = val
+
     model = ParticleTransformerSophonCLIPWrapper(**cfg)
     
     # set eval_kw for ROC curve configuration
@@ -525,6 +631,8 @@ def get_loss(data_config, **kwargs):
         clip_mode=clip_kw['mode'],
         beta=clip_kw['beta'],
         alpha=clip_kw['alpha'],
+        alpha1=clip_kw.get('alpha1', 1.),
+        alpha2=clip_kw.get('alpha2', 1.),
         soften=clip_kw.get('soften', 0.),
         softenqcd=clip_kw.get('softenqcd', 0.),
     )
@@ -545,10 +653,180 @@ def get_save_fn(data_config, **kwargs):
 # Customized training and evaluation functions for Sophon
 # functions are adapted from https://github.com/hqucms/weaver-core/blob/main/weaver/utils/nn/tools.py
 
+def _unwrap_model(model):
+    return model.module if isinstance(model, (torch.nn.DataParallel, torch.nn.parallel.DistributedDataParallel)) else model
+
+
+def _clip_only_probe_enabled(raw):
+    return (
+        getattr(raw, 'clip_mode', None) == 'clip-only'
+        and getattr(raw, 'mod_probe_fc', None) is not None
+        and getattr(raw, 'probe_start_epoch', None) is not None
+        and int(getattr(raw, 'probe_samples', 0) or 0) > 0
+    )
+
+
+def evaluate_mod_probe_monitor(model, val_loader, dev, epoch, tb_helper=None):
+    '''监视头单卡 val，样本量由 probe_samples_val 控制，不走 DDP AllGather。'''
+    raw = _unwrap_model(model)
+    max_samples = int(getattr(raw, 'probe_samples_val', 0) or 0)
+    if max_samples <= 0:
+        return
+    data_config = val_loader.dataset.config
+    model.eval()
+    raw.mod_probe_fc.eval()
+    raw._probe_ready = True
+    total_loss = 0.
+    total_correct = 0
+    count = 0
+    num_batches = 0
+    start_time = time.time()
+    with torch.no_grad():
+        with tqdm.tqdm(val_loader) as tq:
+            for X, y, _ in tq:
+                inputs = [X[k].to(dev) for k in data_config.input_names]
+                label = y[data_config.label_names[0]].long().to(dev)
+                features, lorentz_vectors, mask = inputs[1], inputs[2], inputs[3]
+                x_enc = raw._mod_encoder_feat(raw.mod(features, v=lorentz_vectors, mask=mask))
+                logits = raw.mod_probe_fc(x_enc)
+                loss = F.cross_entropy(logits, label)
+                num_examples = label.shape[0]
+                _, preds = logits.max(1)
+                correct = (preds == label).sum().item()
+                total_correct += correct
+                total_loss += loss.item()
+                num_batches += 1
+                count += num_examples
+                tq.set_postfix({
+                    'ProbeValLoss': '%.5f' % loss.item(),
+                    'ProbeValAcc': '%.5f' % (correct / num_examples),
+                    'AvgProbeValAcc': '%.5f' % (total_correct / count),
+                })
+                if count >= max_samples:
+                    break
+    time_diff = max(time.time() - start_time, 1e-6)
+    avg_loss = total_loss / max(num_batches, 1)
+    avg_acc = total_correct / max(count, 1)
+    _logger.info(
+        'Probe FC val epoch %d: %d samples, AvgLoss=%.5f, AvgAcc=%.5f (%.1f entries/s)',
+        epoch, count, avg_loss, avg_acc, count / time_diff,
+    )
+    if tb_helper:
+        tb_helper.write_scalars([
+            ("ProbeLoss/eval (epoch)", avg_loss, epoch),
+            ("ProbeAcc/eval (epoch)", avg_acc, epoch),
+        ])
+
+
+def train_mod_probe_monitor(model, opt, train_loader, dev, epoch, grad_scaler=None, tb_helper=None):
+    '''每个 CLIP epoch 结束后：冻结骨架，只在 rank 0 复用主干 opt 继续训练监视头。'''
+    raw = _unwrap_model(model)
+    if not _clip_only_probe_enabled(raw):
+        return
+    if epoch < raw.probe_start_epoch:
+        _logger.info(
+            'Skip clip-only probe FC: epoch %d < probe_start_epoch %d',
+            epoch, raw.probe_start_epoch,
+        )
+        return
+
+    dist_on = torch.distributed.is_available() and torch.distributed.is_initialized()
+    is_rank0 = (not dist_on) or torch.distributed.get_rank() == 0
+    count = 0
+    num_batches = 0
+    total_loss = 0.
+    total_correct = 0
+    start_time = time.time()
+
+    if is_rank0:
+        _logger.info(
+            'CLIP epoch %d done; freeze backbone and train monitor FC on 1 GPU for %d samples (lr=%.2e)',
+            epoch, raw.probe_samples, opt.param_groups[0]['lr'],
+        )
+        was_requires_grad = {n: p.requires_grad for n, p in raw.named_parameters()}
+        for p in raw.parameters():
+            p.requires_grad = False
+        for p in raw.mod_probe_fc.parameters():
+            p.requires_grad = True
+
+        data_config = train_loader.dataset.config
+        model.eval()
+        raw.mod_probe_fc.train()
+        raw._in_probe_train = True
+        try:
+            with tqdm.tqdm(train_loader) as tq:
+                for X, y, _ in tq:
+                    inputs = [X[k].to(dev) for k in data_config.input_names]
+                    label = y[data_config.label_names[0]].long().to(dev)
+                    opt.zero_grad()
+                    with torch.no_grad():
+                        features, lorentz_vectors, mask = inputs[1], inputs[2], inputs[3]
+                        x_mod_out = raw.mod(features, v=lorentz_vectors, mask=mask)
+                        x_enc = raw._mod_encoder_feat(x_mod_out)
+                    logits = raw.mod_probe_fc(x_enc)
+                    loss = F.cross_entropy(logits, label)
+                    if grad_scaler is None:
+                        loss.backward()
+                        opt.step()
+                    else:
+                        grad_scaler.scale(loss).backward()
+                        grad_scaler.step(opt)
+                        grad_scaler.update()
+
+                    num_examples = label.shape[0]
+                    _, preds = logits.max(1)
+                    correct = (preds == label).sum().item()
+                    total_correct += correct
+                    total_loss += loss.item()
+                    num_batches += 1
+                    count += num_examples
+                    tq.set_postfix({
+                        'ProbeLoss': '%.5f' % loss.item(),
+                        'ProbeAcc': '%.5f' % (correct / num_examples),
+                        'AvgProbeAcc': '%.5f' % (total_correct / count),
+                    })
+                    if count >= raw.probe_samples:
+                        break
+        finally:
+            raw._in_probe_train = False
+            for n, p in raw.named_parameters():
+                p.requires_grad = was_requires_grad.get(n, False)
+            for p in raw.mod_probe_fc.parameters():
+                p.requires_grad = False
+            model.train()
+
+        val_loader = getattr(raw, '_probe_val_loader', None)
+        if val_loader is not None and getattr(raw, 'probe_samples_val', 0) > 0:
+            evaluate_mod_probe_monitor(model, val_loader, dev, epoch, tb_helper=tb_helper)
+
+    if dist_on:
+        torch.distributed.barrier()
+        for p in raw.mod_probe_fc.parameters():
+            torch.distributed.broadcast(p.data, src=0)
+    raw._probe_ready = True
+    raw._probe_just_trained = True
+
+    if is_rank0:
+        time_diff = max(time.time() - start_time, 1e-6)
+        avg_loss = total_loss / max(num_batches, 1)
+        avg_acc = total_correct / max(count, 1)
+        _logger.info(
+            'Probe FC epoch %d: %d samples, AvgLoss=%.5f, AvgAcc=%.5f (%.1f entries/s)',
+            epoch, count, avg_loss, avg_acc, count / time_diff,
+        )
+        if tb_helper:
+            tb_helper.write_scalars([
+                ("ProbeLoss/train (epoch)", avg_loss, epoch),
+                ("ProbeAcc/train (epoch)", avg_acc, epoch),
+            ])
+
+
 def train_classification_sophon_clip(
         model, loss_func, opt, scheduler, train_loader, dev, epoch, steps_per_epoch=None, grad_scaler=None,
         tb_helper=None, extra_args=None):
     model.train()
+    raw = _unwrap_model(model)
+    raw._probe_just_trained = False
 
     data_config = train_loader.dataset.config
 
@@ -637,11 +915,16 @@ def train_classification_sophon_clip(
     if scheduler and not getattr(scheduler, '_update_per_step', False):
         scheduler.step()
 
+    train_mod_probe_monitor(model, opt, train_loader, dev, epoch, grad_scaler=grad_scaler, tb_helper=tb_helper)
+
 
 def evaluate_classification_sophon_clip(model, test_loader, dev, epoch, for_training=True, loss_func=None, steps_per_epoch=None,
                             eval_metrics=['roc_auc_score', 'roc_auc_score_matrix', 'confusion_matrix'],
                             tb_helper=None, extra_args=None):
     model.eval()
+    raw = _unwrap_model(model)
+    if _clip_only_probe_enabled(raw) and (raw.probe_start_epoch is None or epoch >= raw.probe_start_epoch):
+        raw._probe_ready = True
 
     data_config = test_loader.dataset.config
 
@@ -662,7 +945,7 @@ def evaluate_classification_sophon_clip(model, test_loader, dev, epoch, for_trai
         if isinstance(model, (torch.nn.DataParallel, torch.nn.parallel.DistributedDataParallel)) else model.eval_kw
     # --- Minimal feature: dump gen-encoder vectors (used for contrastive loss) for the first N eval batches ---
     # Single-GPU use case; this is for downstream dimensionality reduction studies.
-    dump_gen_vec_max_batches = int(eval_kw.get('dump_gen_vec_max_batches', 0))
+    dump_gen_vec_max_batches = int(eval_kw.get('dump_gen_vec_max_batches', 10))
     active = False
     dump_gen_vec_path = eval_kw.get(
         'dump_gen_vec_path',
@@ -695,6 +978,32 @@ def evaluate_classification_sophon_clip(model, test_loader, dev, epoch, for_trai
     dump_logits_fh = None
     if dump_logits_enabled:
         dump_logits_fh = open(dump_logits_path, 'w', encoding='utf-8')
+
+    # --- dump last cls_blocks(+norm) outputs of each path, i.e. tensors that enter outer FC / proj ---
+    # Enable via eval_kw: dump_cls_vec_enabled=True. Files: {mod,mod_cls,mod_clip,gen,...}_last_cls_*.txt
+    dump_cls_vec_max_batches = int(eval_kw.get('dump_cls_vec_max_batches', dump_gen_vec_max_batches))
+    dump_cls_vec_dir = eval_kw.get('dump_cls_vec_dir', None)
+    dist_on = torch.distributed.is_available() and torch.distributed.is_initialized()
+    is_rank0 = (not dist_on) or torch.distributed.get_rank() == 0
+    dump_cls_vec_enabled = bool(eval_kw.get('dump_cls_vec_enabled', False)) and is_rank0 and (dump_cls_vec_max_batches > 0)
+    dump_cls_vec_fhs = {}
+    dump_cls_vec_paths = {}
+    if dump_cls_vec_enabled:
+        if dump_cls_vec_dir:
+            dump_cls_vec_dir = os.path.abspath(dump_cls_vec_dir)
+            os.makedirs(dump_cls_vec_dir, exist_ok=True)
+        _logger.info('Will dump last-cls (pre-FC) vectors for first %d eval batches (dir=%s)',
+                     dump_cls_vec_max_batches, dump_cls_vec_dir or os.getcwd())
+
+    def _get_cls_dump_fh(name):
+        if name in dump_cls_vec_fhs:
+            return dump_cls_vec_fhs[name]
+        fname = f'{name}_last_cls_eval_epoch{int(epoch):04d}_first{dump_cls_vec_max_batches}batches.txt'
+        path = os.path.join(dump_cls_vec_dir, fname) if dump_cls_vec_dir else os.path.abspath(fname)
+        dump_cls_vec_paths[name] = path
+        dump_cls_vec_fhs[name] = open(path, 'w', encoding='utf-8')
+        return dump_cls_vec_fhs[name]
+
     with torch.no_grad():
         with tqdm.tqdm(test_loader) as tq:
             for X, y, Z in tq:
@@ -728,6 +1037,42 @@ def evaluate_classification_sophon_clip(model, test_loader, dev, epoch, for_trai
                     label_cpu = label.detach().cpu().numpy()
                     for lb, vec in zip(label_cpu, logits_cpu):
                         dump_logits_fh.write(str(int(lb)) + "\t" + " ".join(f"{v:.6e}" for v in vec.tolist()) + "\n")
+
+                # Dump last-cls_blocks (pre-FC) vectors of each path
+                if dump_cls_vec_enabled and num_batches < dump_cls_vec_max_batches:
+                    pre_fc = getattr(raw, '_last_pre_fc', None) or {}
+                    label_cpu = label.detach().cpu().numpy()
+                    path_feats = []
+                    for name, feat in pre_fc.items():
+                        if feat is None or (not torch.is_tensor(feat)):
+                            continue
+                        feat_cpu = feat.detach().float().cpu().numpy()
+                        if feat_cpu.shape[0] != label_cpu.shape[0]:
+                            raise RuntimeError(
+                                'dump_cls_vec batch size mismatch: %s has %d rows, label has %d'
+                                % (name, feat_cpu.shape[0], label_cpu.shape[0])
+                            )
+                        path_feats.append((name, feat_cpu, _get_cls_dump_fh(name)))
+                    # lockstep per event so all files stay aligned if the job is interrupted
+                    for i, lb in enumerate(label_cpu):
+                        lb_s = str(int(lb))
+                        for _name, feat_cpu, fh in path_feats:
+                            fh.write(lb_s + "\t" + " ".join(f"{v:.6e}" for v in feat_cpu[i].tolist()) + "\n")
+                    for _name, _feat_cpu, fh in path_feats:
+                        fh.flush()
+                        os.fsync(fh.fileno())
+                    if num_batches + 1 >= dump_cls_vec_max_batches:
+                        for name, fh in list(dump_cls_vec_fhs.items()):
+                            fh.close()
+                            _logger.info('Dumped last-cls (pre-FC) vectors [%s] for first %d eval batches to %s',
+                                         name, dump_cls_vec_max_batches, dump_cls_vec_paths[name])
+                        dump_cls_vec_fhs.clear()
+                        dump_cls_vec_enabled = False
+                        if bool(eval_kw.get('dump_and_stop', True)):
+                            _logger.info('dump_and_stop=True: stopping after %d eval batches', dump_cls_vec_max_batches)
+                            num_batches += 1
+                            count += label.shape[0]
+                            break
 
                 # all-reduce the loss
                 loss = AllGather.apply(loss.unsqueeze(0)).mean().item()
@@ -783,6 +1128,10 @@ def evaluate_classification_sophon_clip(model, test_loader, dev, epoch, for_trai
     if dump_logits_fh is not None:
         dump_logits_fh.close()
         _logger.info('Dumped logits for first %d eval batches to %s', dump_logits_max_batches, dump_logits_path)
+    for name, fh in dump_cls_vec_fhs.items():
+        fh.close()
+        _logger.info('Dumped last-cls (pre-FC) vectors [%s] for first %d eval batches to %s',
+                     name, dump_cls_vec_max_batches, dump_cls_vec_paths[name])
 
     time_diff = time.time() - start_time
     _logger.info('Processed %d entries in total (avg. speed %.1f entries/s)' % (entry_count, entry_count / time_diff))
