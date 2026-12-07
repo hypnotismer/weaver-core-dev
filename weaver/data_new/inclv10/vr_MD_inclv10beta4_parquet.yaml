@@ -1,206 +1,277 @@
-# Frozen VRslim-v1 training cache: selected jets and derived inputs are already materialized.
-# Use scripts/prepare_vr_training.py to verify completeness and fit MD weights on event_split<8000.
-treename: null
-selection: event_split >= 0
-test_time_selection: event_split >= 0
+# Reference: ak8_MD_inclv10beta4_ul_manual.yaml.
+# Parquet contains jets already passing jet_tightId==1 and the basic kinematic cuts.
+# jet_tightId is not stored, so that already-applied cut is implicit below.
+# fj_label is the VR raw enum; all legacy label tests use fj_label_legacy explicitly.
+# Train/validation event_split masks are added by train_vr.sh, independently of these cuts.
+selection: >-
+    (jet_no<2) & (fj_pt>200) & (fj_pt<5000) & (fj_sdmass>0) & (fj_sdmass<650) &
+    (ak.num(cpfcandlt_px_sort) + ak.num(npfcand_px) > 0) &
+    (
+      ((fj_label_legacy >= 309) & (fj_label_legacy < 314) & (sample_isQCD==1) & (event_no%7!=0)) |
+      (sample_isQCD==0)
+    )
+# Reference test-time QCD subsampling, within the already-skimmed cache.
+# This cache cannot restore jets removed by the converter's tighter training cuts.
+test_time_selection: >-
+    (jet_no<2) &
+    (
+      ((sample_isQCD==1) & (event_no%2==0)) |
+      (sample_isQCD==0)
+    )
+
+new_variables:
+    ### [format] name: formula
+    ### can use functions from `math`, `np` (numpy), and `ak` in the expression
+    # classes for reweighting
+    label_Top_bWQQ: ((fj_label_legacy >= 0) & (fj_label_legacy < 2))
+    label_Top_bWQ: ((fj_label_legacy >= 2) & (fj_label_legacy < 5))
+    label_Top_bWev: (fj_label_legacy == 5)
+    label_Top_bWmv: (fj_label_legacy == 6)
+    label_Top_bWtauev: (fj_label_legacy == 7)
+    label_Top_bWtaumv: (fj_label_legacy == 8)
+    label_Top_bWtauhv: (fj_label_legacy == 9)
+    label_Top_WQQ: ((fj_label_legacy >= 10) & (fj_label_legacy < 12))
+    label_Top_Wev: (fj_label_legacy == 12)
+    label_Top_Wmv: (fj_label_legacy == 13)
+    label_Top_Wtauev: (fj_label_legacy == 14)
+    label_Top_Wtaumv: (fj_label_legacy == 15)
+    label_Top_Wtauhv: (fj_label_legacy == 16)
+    label_H_bb: (fj_label_legacy == 17)
+    label_H_cc: (fj_label_legacy == 18)
+    label_H_ss: (fj_label_legacy == 19)
+    label_H_qq: (fj_label_legacy == 20)
+    label_H_bc: (fj_label_legacy == 21)
+    label_H_bs: (fj_label_legacy == 22)
+    label_H_cs: (fj_label_legacy == 23)
+    label_H_gg: (fj_label_legacy == 24)
+    label_H_ee: (fj_label_legacy == 25)
+    label_H_mm: (fj_label_legacy == 26)
+    label_H_tauhtaue: (fj_label_legacy == 27)
+    label_H_tauhtaum: (fj_label_legacy == 28)
+    label_H_tauhtauh: (fj_label_legacy == 29)
+    label_H_WW_QQQQ: ((fj_label_legacy >= 30) & (fj_label_legacy < 33))
+    label_H_WW_QQQ: ((fj_label_legacy >= 33) & (fj_label_legacy < 39))
+    label_H_WW_QQev: ((fj_label_legacy >= 39) & (fj_label_legacy < 41))
+    label_H_WW_QQmv: ((fj_label_legacy >= 41) & (fj_label_legacy < 43))
+    label_H_WW_QQtauev: ((fj_label_legacy >= 43) & (fj_label_legacy < 45))
+    label_H_WW_QQtaumv: ((fj_label_legacy >= 45) & (fj_label_legacy < 47))
+    label_H_WW_QQtauhv: ((fj_label_legacy >= 47) & (fj_label_legacy < 49))
+    label_H_WxWx_QQQQ: ((fj_label_legacy >= 49) & (fj_label_legacy < 52))
+    label_H_WxWx_QQQ: ((fj_label_legacy >= 52) & (fj_label_legacy < 58))
+    label_H_WxWx_QQev: ((fj_label_legacy >= 58) & (fj_label_legacy < 60))
+    label_H_WxWx_QQmv: ((fj_label_legacy >= 60) & (fj_label_legacy < 62))
+    label_H_WxWx_QQtauev: ((fj_label_legacy >= 62) & (fj_label_legacy < 64))
+    label_H_WxWx_QQtaumv: ((fj_label_legacy >= 64) & (fj_label_legacy < 66))
+    label_H_WxWx_QQtauhv: ((fj_label_legacy >= 66) & (fj_label_legacy < 68))
+    label_H_WxWxStar_QQQQ: ((fj_label_legacy >= 68) & (fj_label_legacy < 71))
+    label_H_WxWxStar_QQQ: ((fj_label_legacy >= 71) & (fj_label_legacy < 77))
+    label_H_WxWxStar_QQev: ((fj_label_legacy >= 77) & (fj_label_legacy < 79))
+    label_H_WxWxStar_QQmv: ((fj_label_legacy >= 79) & (fj_label_legacy < 81))
+    label_H_WxWxStar_QQtauev: ((fj_label_legacy >= 81) & (fj_label_legacy < 83))
+    label_H_WxWxStar_QQtaumv: ((fj_label_legacy >= 83) & (fj_label_legacy < 85))
+    label_H_WxWxStar_QQtauhv: ((fj_label_legacy >= 85) & (fj_label_legacy < 87))
+    label_H_ZZ_QQQQ: ((fj_label_legacy >= 87) & (fj_label_legacy < 97))
+    label_H_ZZ_QQQ: ((fj_label_legacy >= 97) & (fj_label_legacy < 113))
+    label_H_ZZ_QQee: ((fj_label_legacy == 113) | (fj_label_legacy == 125) | (fj_label_legacy == 137) | (fj_label_legacy == 149))
+    label_H_ZZ_QQmm: ((fj_label_legacy == 114) | (fj_label_legacy == 126) | (fj_label_legacy == 138) | (fj_label_legacy == 150))
+    label_H_ZZ_QQe: ((fj_label_legacy == 115) | (fj_label_legacy == 127) | (fj_label_legacy == 139) | (fj_label_legacy == 151))
+    label_H_ZZ_QQm: ((fj_label_legacy == 116) | (fj_label_legacy == 128) | (fj_label_legacy == 140) | (fj_label_legacy == 152))
+    label_H_ZZ_Qee: ((fj_label_legacy == 117) | (fj_label_legacy == 129) | (fj_label_legacy == 141) | (fj_label_legacy == 153))
+    label_H_ZZ_Qmm: ((fj_label_legacy == 118) | (fj_label_legacy == 130) | (fj_label_legacy == 142) | (fj_label_legacy == 154))
+    label_H_ZZ_QQtauhtaue: ((fj_label_legacy == 119) | (fj_label_legacy == 131) | (fj_label_legacy == 143) | (fj_label_legacy == 155))
+    label_H_ZZ_QQtauhtaum: ((fj_label_legacy == 120) | (fj_label_legacy == 132) | (fj_label_legacy == 144) | (fj_label_legacy == 156))
+    label_H_ZZ_QQtauhtauh: ((fj_label_legacy == 121) | (fj_label_legacy == 133) | (fj_label_legacy == 145) | (fj_label_legacy == 157))
+    label_H_ZZ_Qtauhtaue: ((fj_label_legacy == 122) | (fj_label_legacy == 134) | (fj_label_legacy == 146) | (fj_label_legacy == 158))
+    label_H_ZZ_Qtauhtaum: ((fj_label_legacy == 123) | (fj_label_legacy == 135) | (fj_label_legacy == 147) | (fj_label_legacy == 159))
+    label_H_ZZ_Qtauhtauh: ((fj_label_legacy == 124) | (fj_label_legacy == 136) | (fj_label_legacy == 148) | (fj_label_legacy == 160))
+    label_H_ZxZx_QQQQ: ((fj_label_legacy >= 161) & (fj_label_legacy < 171))
+    label_H_ZxZx_QQQ: ((fj_label_legacy >= 171) & (fj_label_legacy < 187))
+    label_H_ZxZx_QQee: ((fj_label_legacy == 187) | (fj_label_legacy == 199) | (fj_label_legacy == 211) | (fj_label_legacy == 223))
+    label_H_ZxZx_QQmm: ((fj_label_legacy == 188) | (fj_label_legacy == 200) | (fj_label_legacy == 212) | (fj_label_legacy == 224))
+    label_H_ZxZx_QQe: ((fj_label_legacy == 189) | (fj_label_legacy == 201) | (fj_label_legacy == 213) | (fj_label_legacy == 225))
+    label_H_ZxZx_QQm: ((fj_label_legacy == 190) | (fj_label_legacy == 202) | (fj_label_legacy == 214) | (fj_label_legacy == 226))
+    label_H_ZxZx_Qee: ((fj_label_legacy == 191) | (fj_label_legacy == 203) | (fj_label_legacy == 215) | (fj_label_legacy == 227))
+    label_H_ZxZx_Qmm: ((fj_label_legacy == 192) | (fj_label_legacy == 204) | (fj_label_legacy == 216) | (fj_label_legacy == 228))
+    label_H_ZxZx_QQtauhtaue: ((fj_label_legacy == 193) | (fj_label_legacy == 205) | (fj_label_legacy == 217) | (fj_label_legacy == 229))
+    label_H_ZxZx_QQtauhtaum: ((fj_label_legacy == 194) | (fj_label_legacy == 206) | (fj_label_legacy == 218) | (fj_label_legacy == 230))
+    label_H_ZxZx_QQtauhtauh: ((fj_label_legacy == 195) | (fj_label_legacy == 207) | (fj_label_legacy == 219) | (fj_label_legacy == 231))
+    label_H_ZxZx_Qtauhtaue: ((fj_label_legacy == 196) | (fj_label_legacy == 208) | (fj_label_legacy == 220) | (fj_label_legacy == 232))
+    label_H_ZxZx_Qtauhtaum: ((fj_label_legacy == 197) | (fj_label_legacy == 209) | (fj_label_legacy == 221) | (fj_label_legacy == 233))
+    label_H_ZxZx_Qtauhtauh: ((fj_label_legacy == 198) | (fj_label_legacy == 210) | (fj_label_legacy == 222) | (fj_label_legacy == 234))
+    label_H_ZxZxStar_QQQQ: ((fj_label_legacy >= 235) & (fj_label_legacy < 245))
+    label_H_ZxZxStar_QQQ: ((fj_label_legacy >= 245) & (fj_label_legacy < 261))
+    label_H_ZxZxStar_QQee: ((fj_label_legacy == 261) | (fj_label_legacy == 273) | (fj_label_legacy == 285) | (fj_label_legacy == 297))
+    label_H_ZxZxStar_QQmm: ((fj_label_legacy == 262) | (fj_label_legacy == 274) | (fj_label_legacy == 286) | (fj_label_legacy == 298))
+    label_H_ZxZxStar_QQe: ((fj_label_legacy == 263) | (fj_label_legacy == 275) | (fj_label_legacy == 287) | (fj_label_legacy == 299))
+    label_H_ZxZxStar_QQm: ((fj_label_legacy == 264) | (fj_label_legacy == 276) | (fj_label_legacy == 288) | (fj_label_legacy == 300))
+    label_H_ZxZxStar_Qee: ((fj_label_legacy == 265) | (fj_label_legacy == 277) | (fj_label_legacy == 289) | (fj_label_legacy == 301))
+    label_H_ZxZxStar_Qmm: ((fj_label_legacy == 266) | (fj_label_legacy == 278) | (fj_label_legacy == 290) | (fj_label_legacy == 302))
+    label_H_ZxZxStar_QQtauhtaue: ((fj_label_legacy == 267) | (fj_label_legacy == 279) | (fj_label_legacy == 291) | (fj_label_legacy == 303))
+    label_H_ZxZxStar_QQtauhtaum: ((fj_label_legacy == 268) | (fj_label_legacy == 280) | (fj_label_legacy == 292) | (fj_label_legacy == 304))
+    label_H_ZxZxStar_QQtauhtauh: ((fj_label_legacy == 269) | (fj_label_legacy == 281) | (fj_label_legacy == 293) | (fj_label_legacy == 305))
+    label_H_ZxZxStar_Qtauhtaue: ((fj_label_legacy == 270) | (fj_label_legacy == 282) | (fj_label_legacy == 294) | (fj_label_legacy == 306))
+    label_H_ZxZxStar_Qtauhtaum: ((fj_label_legacy == 271) | (fj_label_legacy == 283) | (fj_label_legacy == 295) | (fj_label_legacy == 307))
+    label_H_ZxZxStar_Qtauhtauh: ((fj_label_legacy == 272) | (fj_label_legacy == 284) | (fj_label_legacy == 296) | (fj_label_legacy == 308))
+    label_QCD: (fj_label_legacy >= 309) & (fj_label_legacy < 314)
+    # new categroies for reweighting
+    label_H_aa: (fj_label_legacy == 317)
+    label_H_HV_aaQQ: ((fj_label_legacy >= 344) & (fj_label_legacy < 354))
+    label_H_HV_aaee: (fj_label_legacy == 354)
+    label_H_HV_aamm: (fj_label_legacy == 355)
+    label_H_HV_aatauhtaue: (fj_label_legacy == 356)
+    label_H_HV_aatauhtaum: (fj_label_legacy == 357)
+    label_H_HV_aatauhtauh: (fj_label_legacy == 358)
+    label_H_HV_aaQ: ((fj_label_legacy >= 359) & (fj_label_legacy < 364))
+    label_H_HV_aae: (fj_label_legacy == 364)
+    label_H_HV_aam: (fj_label_legacy == 365)
+    label_H_HV_aataue: (fj_label_legacy == 366)
+    label_H_HV_aataum: (fj_label_legacy == 367)
+    label_H_HV_aatauh: (fj_label_legacy == 368)
+    label_H_HV_aQQ: ((fj_label_legacy >= 369) & (fj_label_legacy < 379))
+    label_H_HV_aee: (fj_label_legacy == 379)
+    label_H_HV_amm: (fj_label_legacy == 380)
+    label_H_HV_atauhtaue: (fj_label_legacy == 381)
+    label_H_HV_atauhtaum: (fj_label_legacy == 382)
+    label_H_HV_atauhtauh: (fj_label_legacy == 383)
+    # H->3g is the extra VR class; the original 374 class indices stay fixed.
+    label_H_ggg: fj_label_raw == 25
+
+    # The converter already applied the legacy mapping, charge split and H->3g extension.
+    # Cached CPF *_sort columns already use the reference's pt_nopuppi ordering.
+    fj_label_mod: cache_truth_label
+    cpfcandlt_mask: ak.ones_like(cpfcandlt_etarel_sort)
+    npfcand_mask: ak.ones_like(npfcand_etarel)
+    sv_mask: ak.ones_like(sv_etarel)
+
 preprocess:
-  method: manual
-  data_fraction: null
-  params: null
-new_variables: {}
+    ### method: [manual, auto] - whether to use manually specified parameters for variable standardization
+    method: manual
+    ### data_fraction: fraction of events to use when calculating the mean/scale for the standardization
+    data_fraction:
+
 inputs:
-  cpf_features:
-    length: 90
-    pad_mode: wrap
-    vars:
-    - - cpfcandlt_pt_log_nopuppi_sort
-      - 1
-      - 0.5
-    - - cpfcandlt_e_log_nopuppi_sort
-      - 1.3
-      - 0.5
-    - cpfcandlt_etarel_sort
-    - cpfcandlt_phirel_sort
-    - - cpfcandlt_abseta_sort
-      - 0.6
-      - 1.6
-    - cpfcandlt_charge_sort
-    - cpfcandlt_isEl_sort
-    - cpfcandlt_isMu_sort
-    - cpfcandlt_isChargedHad_sort
-    - cpfcandlt_isLostTrack_sort
-    - - cpfcandlt_VTX_ass_sort
-      - 4
-      - 0.3
-    - cpfcandlt_lostInnerHits_sort
-    - - cpfcandlt_normchi2_sort
-      - 5
-      - 0.2
-    - - cpfcandlt_quality_sort
-      - 0
-      - 0.2
-    - - cpfcandlt_dz_sort
-      - 0
-      - 180
-    - - cpfcandlt_dzsig_sort
-      - 0
-      - 0.9
-    - - cpfcandlt_dxy_sort
-      - 0.0
-      - 300
-    - - cpfcandlt_dxysig_sort
-      - 0
-      - 1.0
-    - - cpfcandlt_btagEtaRel_sort
-      - 1.5
-      - 0.5
-    - - cpfcandlt_btagPtRatio_sort
-      - 0
-      - 1
-    - - cpfcandlt_btagPParRatio_sort
-      - 0
-      - 1
-    - - cpfcandlt_btagSip3dVal_sort
-      - 0
-      - 100
-    - - cpfcandlt_btagSip3dSig_sort
-      - 0
-      - 0.5
-    - - cpfcandlt_btagJetDistVal_sort
-      - 0
-      - 40
-    - - cpfcandlt_pixelBarrelLayersWithMeasurement_sort
-      - 0
-      - 0.1
-    - - cpfcandlt_pixelEndcapLayersWithMeasurement_sort
-      - 0
-      - 0.1
-    - - cpfcandlt_stripTECLayersWithMeasurement_sort
-      - 0
-      - 0.1
-    - - cpfcandlt_stripTIBLayersWithMeasurement_sort
-      - 0
-      - 0.1
-    - - cpfcandlt_stripTIDLayersWithMeasurement_sort
-      - 0
-      - 0.1
-    - - cpfcandlt_stripTOBLayersWithMeasurement_sort
-      - 0
-      - 0.1
-  cpf_vectors:
-    length: 90
-    pad_mode: wrap
-    vars:
-    - - cpfcandlt_px_sort
-      - null
-    - - cpfcandlt_py_sort
-      - null
-    - - cpfcandlt_pz_sort
-      - null
-    - - cpfcandlt_energy_sort
-      - null
-  cpf_mask:
-    length: 90
-    pad_mode: constant
-    vars:
-    - cpfcandlt_mask
-  npf_features:
-    length: 60
-    pad_mode: wrap
-    vars:
-    - - npfcand_pt_log_nopuppi
-      - 1
-      - 0.5
-    - - npfcand_e_log_nopuppi
-      - 1.3
-      - 0.5
-    - npfcand_etarel
-    - npfcand_phirel
-    - - npfcand_abseta
-      - 0.6
-      - 1.6
-    - npfcand_isGamma
-    - npfcand_isNeutralHad
-  npf_vectors:
-    length: 60
-    pad_mode: wrap
-    vars:
-    - - npfcand_px
-      - null
-    - - npfcand_py
-      - null
-    - - npfcand_pz
-      - null
-    - - npfcand_energy
-      - null
-  npf_mask:
-    length: 60
-    pad_mode: constant
-    vars:
-    - npfcand_mask
-  sv_features:
-    length: 10
-    pad_mode: wrap
-    vars:
-    - - sv_pt_log
-      - 4
-      - 0.6
-    - - sv_mass
-      - 1.2
-      - 0.3
-    - sv_etarel
-    - sv_phirel
-    - - sv_abseta
-      - 0.5
-      - 1.6
-    - - sv_ntracks
-      - 3
-      - 1
-    - - sv_normchi2
-      - 0.8
-      - 0.6
-    - - sv_dxy
-      - 0.4
-      - 0.25
-    - - sv_dxysig
-      - 7
-      - 0.02
-    - - sv_d3d
-      - 0.5
-      - 0.2
-    - - sv_d3dsig
-      - 7
-      - 0.02
-  sv_vectors:
-    length: 10
-    pad_mode: wrap
-    vars:
-    - - sv_px
-      - null
-    - - sv_py
-      - null
-    - - sv_pz
-      - null
-    - - sv_energy
-      - null
-  sv_mask:
-    length: 10
-    pad_mode: constant
-    vars:
-    - sv_mask
-  jet_features:
-    length: 1
-    pad_mode: constant
-    vars:
-    - - fj_jetR
-      - 0.8
-      - 1.4285714285714286
-      - -5
-      - 5
+    cpf_features:
+        length: 90
+        pad_mode: wrap
+        vars:
+            ### [format 1]: var_name (no transformation)
+            ### [format 2]: [var_name,
+            ###              subtract_by(optional, default=None, no transf. if preprocess.method=manual, auto transf. if preprocess.method=auto),
+            ###              multiply_by(optional, default=1),
+            ###              clip_min(optional, default=-5),
+            ###              clip_max(optional, default=5),
+            ###              pad_value(optional, default=0)]
+            - [cpfcandlt_pt_log_nopuppi_sort, 1, 0.5]
+            - [cpfcandlt_e_log_nopuppi_sort, 1.3, 0.5]
+            - cpfcandlt_etarel_sort
+            - cpfcandlt_phirel_sort
+            - [cpfcandlt_abseta_sort, 0.6, 1.6]
+            - cpfcandlt_charge_sort
+            - cpfcandlt_isEl_sort
+            - cpfcandlt_isMu_sort
+            - cpfcandlt_isChargedHad_sort
+            - cpfcandlt_isLostTrack_sort
+            - [cpfcandlt_VTX_ass_sort, 4, 0.3]
+            - cpfcandlt_lostInnerHits_sort
+            - [cpfcandlt_normchi2_sort, 5, 0.2]
+            - [cpfcandlt_quality_sort, 0, 0.2]
+            - [cpfcandlt_dz_sort, 0, 180]
+            - [cpfcandlt_dzsig_sort, 0, 0.9]
+            - [cpfcandlt_dxy_sort, 0.0, 300]
+            - [cpfcandlt_dxysig_sort, 0, 1.0]
+            - [cpfcandlt_btagEtaRel_sort, 1.5, 0.5]
+            - [cpfcandlt_btagPtRatio_sort, 0, 1]
+            - [cpfcandlt_btagPParRatio_sort, 0, 1]
+            - [cpfcandlt_btagSip3dVal_sort, 0, 100]
+            - [cpfcandlt_btagSip3dSig_sort, 0, 0.5]
+            - [cpfcandlt_btagJetDistVal_sort, 0, 40]
+            - [cpfcandlt_pixelBarrelLayersWithMeasurement_sort, 0, 0.1]
+            - [cpfcandlt_pixelEndcapLayersWithMeasurement_sort, 0, 0.1]
+            - [cpfcandlt_stripTECLayersWithMeasurement_sort, 0, 0.1]
+            - [cpfcandlt_stripTIBLayersWithMeasurement_sort, 0, 0.1]
+            - [cpfcandlt_stripTIDLayersWithMeasurement_sort, 0, 0.1]
+            - [cpfcandlt_stripTOBLayersWithMeasurement_sort, 0, 0.1]
+    cpf_vectors:
+        length: 90
+        pad_mode: wrap
+        vars:
+            - [cpfcandlt_px_sort, null]
+            - [cpfcandlt_py_sort, null]
+            - [cpfcandlt_pz_sort, null]
+            - [cpfcandlt_energy_sort, null]
+    cpf_mask:
+        length: 90
+        pad_mode: constant
+        vars:
+            - cpfcandlt_mask
+    npf_features:
+        length: 60
+        pad_mode: wrap
+        vars:
+            - [npfcand_pt_log_nopuppi, 1, 0.5]
+            - [npfcand_e_log_nopuppi, 1.3, 0.5]
+            - npfcand_etarel
+            - npfcand_phirel
+            - [npfcand_abseta, 0.6, 1.6]
+            - npfcand_isGamma
+            - npfcand_isNeutralHad
+    npf_vectors:
+        length: 60
+        pad_mode: wrap
+        vars:
+            - [npfcand_px, null]
+            - [npfcand_py, null]
+            - [npfcand_pz, null]
+            - [npfcand_energy, null]
+    npf_mask:
+        length: 60
+        pad_mode: constant
+        vars:
+            - npfcand_mask
+    sv_features:
+        length: 10
+        pad_mode: wrap
+        vars:
+            - [sv_pt_log, 4, 0.6]
+            - [sv_mass, 1.2, 0.3]
+            - sv_etarel
+            - sv_phirel
+            - [sv_abseta, 0.5, 1.6]
+            - [sv_ntracks, 3, 1]
+            - [sv_normchi2, 0.8, 0.6]
+            - [sv_dxy, 0.4, 0.25]
+            - [sv_dxysig, 7, 0.02]
+            - [sv_d3d, 0.5, 0.2]
+            - [sv_d3dsig, 7, 0.02]
+    sv_vectors:
+        length: 10
+        pad_mode: wrap
+        vars:
+            - [sv_px, null]
+            - [sv_py, null]
+            - [sv_pz, null]
+            - [sv_energy, null]
+    sv_mask:
+        length: 10
+        pad_mode: constant
+        vars:
+            - sv_mask
+
+    # Continuous VR radius is the only extra model input.
+    jet_features:
+        length: 1
+        pad_mode: constant
+        vars:
+            - [fj_jetR, 0.8, 1.4285714285714286, -5, 5]
+
+# Regression targets were materialized with the reference formulas, including fj_isQCD:
+#   where(fj_isQCD, fj_genjet_sdmass, fj_gen_mass) / maximum(fj_mass, 1e-6)
+#   where(fj_isQCD, fj_genjet_nomu_sdmass, fj_genparts_mass) / maximum(fj_mass, 1e-6)
+# fj_isQCD is not a cache column; sample_isQCD must not replace it (notably for HWW).
 labels:
   type: custom
   value:
-    truth_label: cache_truth_label
+    truth_label: fj_label_mod
     target_res_mass_factor: cache_target_res_mass_factor
     target_parts_mass_factor: cache_target_parts_mass_factor
   num_classes: 375
@@ -221,365 +292,368 @@ labels:
   - label_H_tauhtaue
   - label_H_tauhtaum
   - label_H_tauhtauh
-  - class_016
-  - class_017
-  - class_018
-  - class_019
-  - class_020
-  - class_021
-  - class_022
-  - class_023
-  - class_024
-  - class_025
-  - class_026
-  - class_027
-  - class_028
-  - class_029
-  - class_030
-  - class_031
-  - class_032
-  - class_033
-  - class_034
-  - class_035
-  - class_036
-  - class_037
-  - class_038
-  - class_039
-  - class_040
-  - class_041
-  - class_042
-  - class_043
-  - class_044
-  - class_045
-  - class_046
-  - class_047
-  - class_048
-  - class_049
-  - class_050
-  - class_051
-  - class_052
-  - class_053
-  - class_054
-  - class_055
-  - class_056
-  - class_057
-  - class_058
-  - class_059
-  - class_060
-  - class_061
-  - class_062
-  - class_063
-  - class_064
-  - class_065
-  - class_066
-  - class_067
-  - class_068
-  - class_069
-  - class_070
-  - class_071
-  - class_072
-  - class_073
-  - class_074
-  - class_075
-  - class_076
-  - class_077
-  - class_078
-  - class_079
-  - class_080
-  - class_081
-  - class_082
-  - class_083
-  - class_084
-  - class_085
-  - class_086
-  - class_087
-  - class_088
-  - class_089
-  - class_090
-  - class_091
-  - class_092
-  - class_093
-  - class_094
-  - class_095
-  - class_096
-  - class_097
-  - class_098
-  - class_099
-  - class_100
-  - class_101
-  - class_102
-  - class_103
-  - class_104
-  - class_105
-  - class_106
-  - class_107
-  - class_108
-  - class_109
-  - class_110
-  - class_111
-  - class_112
-  - class_113
-  - class_114
-  - class_115
-  - class_116
-  - class_117
-  - class_118
-  - class_119
-  - class_120
-  - class_121
-  - class_122
-  - class_123
-  - class_124
-  - class_125
-  - class_126
-  - class_127
-  - class_128
-  - class_129
-  - class_130
-  - class_131
-  - class_132
-  - class_133
-  - class_134
-  - class_135
-  - class_136
-  - class_137
-  - class_138
-  - class_139
-  - class_140
-  - class_141
-  - class_142
-  - class_143
-  - class_144
-  - class_145
-  - class_146
-  - class_147
-  - class_148
-  - class_149
-  - class_150
-  - class_151
-  - class_152
-  - class_153
-  - class_154
-  - class_155
-  - class_156
-  - class_157
-  - class_158
-  - class_159
-  - class_160
-  - class_161
-  - class_162
-  - class_163
-  - class_164
-  - class_165
-  - class_166
-  - class_167
-  - class_168
-  - class_169
-  - class_170
-  - class_171
-  - class_172
-  - class_173
-  - class_174
-  - class_175
-  - class_176
-  - class_177
-  - class_178
-  - class_179
-  - class_180
-  - class_181
-  - class_182
-  - class_183
-  - class_184
-  - class_185
-  - class_186
-  - class_187
-  - class_188
-  - class_189
-  - class_190
-  - class_191
-  - class_192
-  - class_193
-  - class_194
-  - class_195
-  - class_196
-  - class_197
-  - class_198
-  - class_199
-  - class_200
-  - class_201
-  - class_202
-  - class_203
-  - class_204
-  - class_205
-  - class_206
-  - class_207
-  - class_208
-  - class_209
-  - class_210
-  - class_211
-  - class_212
-  - class_213
-  - class_214
-  - class_215
-  - class_216
-  - class_217
-  - class_218
-  - class_219
-  - class_220
-  - class_221
-  - class_222
-  - class_223
-  - class_224
-  - class_225
-  - class_226
-  - class_227
-  - class_228
-  - class_229
-  - class_230
-  - class_231
-  - class_232
-  - class_233
-  - class_234
-  - class_235
-  - class_236
-  - class_237
-  - class_238
-  - class_239
-  - class_240
-  - class_241
-  - class_242
-  - class_243
-  - class_244
-  - class_245
-  - class_246
-  - class_247
-  - class_248
-  - class_249
-  - class_250
-  - class_251
-  - class_252
-  - class_253
-  - class_254
-  - class_255
-  - class_256
-  - class_257
-  - class_258
-  - class_259
-  - class_260
-  - class_261
-  - class_262
-  - class_263
-  - class_264
-  - class_265
-  - class_266
-  - class_267
-  - class_268
-  - class_269
-  - class_270
-  - class_271
-  - class_272
-  - class_273
-  - class_274
-  - class_275
-  - class_276
-  - class_277
-  - class_278
-  - class_279
-  - class_280
-  - class_281
-  - class_282
-  - class_283
-  - class_284
-  - class_285
-  - class_286
-  - class_287
-  - class_288
-  - class_289
-  - class_290
-  - class_291
-  - class_292
-  - class_293
-  - class_294
-  - class_295
-  - class_296
-  - class_297
-  - class_298
-  - class_299
-  - class_300
-  - class_301
-  - class_302
-  - class_303
-  - class_304
-  - class_305
-  - class_306
-  - class_307
-  - class_308
-  - class_309
-  - class_310
-  - class_311
-  - class_312
-  - class_313
-  - class_314
-  - class_315
-  - class_316
-  - class_317
-  - class_318
-  - class_319
-  - class_320
-  - class_321
-  - class_322
-  - class_323
-  - class_324
-  - class_325
-  - class_326
-  - class_327
-  - class_328
-  - class_329
-  - class_330
-  - class_331
-  - class_332
-  - class_333
-  - class_334
-  - class_335
-  - class_336
-  - class_337
-  - class_338
-  - class_339
-  - class_340
-  - class_341
-  - class_342
-  - class_343
-  - class_344
-  - class_345
-  - class_346
-  - class_347
-  - class_348
-  - class_349
-  - class_350
-  - class_351
-  - class_352
-  - class_353
-  - class_354
-  - class_355
-  - class_356
-  - class_357
-  - class_358
-  - class_359
-  - class_360
-  - class_361
-  - class_362
-  - class_363
-  - class_364
-  - class_365
-  - class_366
-  - class_367
-  - class_368
+  - label_Top_bWpcs
+  - label_Top_bWpqq
+  - label_Top_bWpc
+  - label_Top_bWps
+  - label_Top_bWpq
+  - label_Top_bWpev
+  - label_Top_bWpmv
+  - label_Top_bWptauev
+  - label_Top_bWptaumv
+  - label_Top_bWptauhv
+  - label_Top_Wpcs
+  - label_Top_Wpqq
+  - label_Top_Wpev
+  - label_Top_Wpmv
+  - label_Top_Wptauev
+  - label_Top_Wptaumv
+  - label_Top_Wptauhv
+  - label_Top_bWmcs
+  - label_Top_bWmqq
+  - label_Top_bWmc
+  - label_Top_bWms
+  - label_Top_bWmq
+  - label_Top_bWmev
+  - label_Top_bWmmv
+  - label_Top_bWmtauev
+  - label_Top_bWmtaumv
+  - label_Top_bWmtauhv
+  - label_Top_Wmcs
+  - label_Top_Wmqq
+  - label_Top_Wmev
+  - label_Top_Wmmv
+  - label_Top_Wmtauev
+  - label_Top_Wmtaumv
+  - label_Top_Wmtauhv
+  - label_H_WW_cscs
+  - label_H_WW_csqq
+  - label_H_WW_qqqq
+  - label_H_WW_csc
+  - label_H_WW_css
+  - label_H_WW_csq
+  - label_H_WW_qqc
+  - label_H_WW_qqs
+  - label_H_WW_qqq
+  - label_H_WW_csev
+  - label_H_WW_qqev
+  - label_H_WW_csmv
+  - label_H_WW_qqmv
+  - label_H_WW_cstauev
+  - label_H_WW_qqtauev
+  - label_H_WW_cstaumv
+  - label_H_WW_qqtaumv
+  - label_H_WW_cstauhv
+  - label_H_WW_qqtauhv
+  - label_H_WxWx_cscs
+  - label_H_WxWx_csqq
+  - label_H_WxWx_qqqq
+  - label_H_WxWx_csc
+  - label_H_WxWx_css
+  - label_H_WxWx_csq
+  - label_H_WxWx_qqc
+  - label_H_WxWx_qqs
+  - label_H_WxWx_qqq
+  - label_H_WxWx_csev
+  - label_H_WxWx_qqev
+  - label_H_WxWx_csmv
+  - label_H_WxWx_qqmv
+  - label_H_WxWx_cstauev
+  - label_H_WxWx_qqtauev
+  - label_H_WxWx_cstaumv
+  - label_H_WxWx_qqtaumv
+  - label_H_WxWx_cstauhv
+  - label_H_WxWx_qqtauhv
+  - label_H_WxWxStar_cscs
+  - label_H_WxWxStar_csqq
+  - label_H_WxWxStar_qqqq
+  - label_H_WxWxStar_csc
+  - label_H_WxWxStar_css
+  - label_H_WxWxStar_csq
+  - label_H_WxWxStar_qqc
+  - label_H_WxWxStar_qqs
+  - label_H_WxWxStar_qqq
+  - label_H_WxWxStar_csev
+  - label_H_WxWxStar_qqev
+  - label_H_WxWxStar_csmv
+  - label_H_WxWxStar_qqmv
+  - label_H_WxWxStar_cstauev
+  - label_H_WxWxStar_qqtauev
+  - label_H_WxWxStar_cstaumv
+  - label_H_WxWxStar_qqtaumv
+  - label_H_WxWxStar_cstauhv
+  - label_H_WxWxStar_qqtauhv
+  - label_H_ZZ_bbbb
+  - label_H_ZZ_bbcc
+  - label_H_ZZ_bbss
+  - label_H_ZZ_bbqq
+  - label_H_ZZ_cccc
+  - label_H_ZZ_ccss
+  - label_H_ZZ_ccqq
+  - label_H_ZZ_ssss
+  - label_H_ZZ_ssqq
+  - label_H_ZZ_qqqq
+  - label_H_ZZ_bbb
+  - label_H_ZZ_bbc
+  - label_H_ZZ_bbs
+  - label_H_ZZ_bbq
+  - label_H_ZZ_ccb
+  - label_H_ZZ_ccc
+  - label_H_ZZ_ccs
+  - label_H_ZZ_ccq
+  - label_H_ZZ_ssb
+  - label_H_ZZ_ssc
+  - label_H_ZZ_sss
+  - label_H_ZZ_ssq
+  - label_H_ZZ_qqb
+  - label_H_ZZ_qqc
+  - label_H_ZZ_qqs
+  - label_H_ZZ_qqq
+  - label_H_ZZ_bbee
+  - label_H_ZZ_bbmm
+  - label_H_ZZ_bbe
+  - label_H_ZZ_bbm
+  - label_H_ZZ_bee
+  - label_H_ZZ_bmm
+  - label_H_ZZ_bbtauhtaue
+  - label_H_ZZ_bbtauhtaum
+  - label_H_ZZ_bbtauhtauh
+  - label_H_ZZ_btauhtaue
+  - label_H_ZZ_btauhtaum
+  - label_H_ZZ_btauhtauh
+  - label_H_ZZ_ccee
+  - label_H_ZZ_ccmm
+  - label_H_ZZ_cce
+  - label_H_ZZ_ccm
+  - label_H_ZZ_cee
+  - label_H_ZZ_cmm
+  - label_H_ZZ_cctauhtaue
+  - label_H_ZZ_cctauhtaum
+  - label_H_ZZ_cctauhtauh
+  - label_H_ZZ_ctauhtaue
+  - label_H_ZZ_ctauhtaum
+  - label_H_ZZ_ctauhtauh
+  - label_H_ZZ_ssee
+  - label_H_ZZ_ssmm
+  - label_H_ZZ_sse
+  - label_H_ZZ_ssm
+  - label_H_ZZ_see
+  - label_H_ZZ_smm
+  - label_H_ZZ_sstauhtaue
+  - label_H_ZZ_sstauhtaum
+  - label_H_ZZ_sstauhtauh
+  - label_H_ZZ_stauhtaue
+  - label_H_ZZ_stauhtaum
+  - label_H_ZZ_stauhtauh
+  - label_H_ZZ_qqee
+  - label_H_ZZ_qqmm
+  - label_H_ZZ_qqe
+  - label_H_ZZ_qqm
+  - label_H_ZZ_qee
+  - label_H_ZZ_qmm
+  - label_H_ZZ_qqtauhtaue
+  - label_H_ZZ_qqtauhtaum
+  - label_H_ZZ_qqtauhtauh
+  - label_H_ZZ_qtauhtaue
+  - label_H_ZZ_qtauhtaum
+  - label_H_ZZ_qtauhtauh
+  - label_H_ZxZx_bbbb
+  - label_H_ZxZx_bbcc
+  - label_H_ZxZx_bbss
+  - label_H_ZxZx_bbqq
+  - label_H_ZxZx_cccc
+  - label_H_ZxZx_ccss
+  - label_H_ZxZx_ccqq
+  - label_H_ZxZx_ssss
+  - label_H_ZxZx_ssqq
+  - label_H_ZxZx_qqqq
+  - label_H_ZxZx_bbb
+  - label_H_ZxZx_bbc
+  - label_H_ZxZx_bbs
+  - label_H_ZxZx_bbq
+  - label_H_ZxZx_ccb
+  - label_H_ZxZx_ccc
+  - label_H_ZxZx_ccs
+  - label_H_ZxZx_ccq
+  - label_H_ZxZx_ssb
+  - label_H_ZxZx_ssc
+  - label_H_ZxZx_sss
+  - label_H_ZxZx_ssq
+  - label_H_ZxZx_qqb
+  - label_H_ZxZx_qqc
+  - label_H_ZxZx_qqs
+  - label_H_ZxZx_qqq
+  - label_H_ZxZx_bbee
+  - label_H_ZxZx_bbmm
+  - label_H_ZxZx_bbe
+  - label_H_ZxZx_bbm
+  - label_H_ZxZx_bee
+  - label_H_ZxZx_bmm
+  - label_H_ZxZx_bbtauhtaue
+  - label_H_ZxZx_bbtauhtaum
+  - label_H_ZxZx_bbtauhtauh
+  - label_H_ZxZx_btauhtaue
+  - label_H_ZxZx_btauhtaum
+  - label_H_ZxZx_btauhtauh
+  - label_H_ZxZx_ccee
+  - label_H_ZxZx_ccmm
+  - label_H_ZxZx_cce
+  - label_H_ZxZx_ccm
+  - label_H_ZxZx_cee
+  - label_H_ZxZx_cmm
+  - label_H_ZxZx_cctauhtaue
+  - label_H_ZxZx_cctauhtaum
+  - label_H_ZxZx_cctauhtauh
+  - label_H_ZxZx_ctauhtaue
+  - label_H_ZxZx_ctauhtaum
+  - label_H_ZxZx_ctauhtauh
+  - label_H_ZxZx_ssee
+  - label_H_ZxZx_ssmm
+  - label_H_ZxZx_sse
+  - label_H_ZxZx_ssm
+  - label_H_ZxZx_see
+  - label_H_ZxZx_smm
+  - label_H_ZxZx_sstauhtaue
+  - label_H_ZxZx_sstauhtaum
+  - label_H_ZxZx_sstauhtauh
+  - label_H_ZxZx_stauhtaue
+  - label_H_ZxZx_stauhtaum
+  - label_H_ZxZx_stauhtauh
+  - label_H_ZxZx_qqee
+  - label_H_ZxZx_qqmm
+  - label_H_ZxZx_qqe
+  - label_H_ZxZx_qqm
+  - label_H_ZxZx_qee
+  - label_H_ZxZx_qmm
+  - label_H_ZxZx_qqtauhtaue
+  - label_H_ZxZx_qqtauhtaum
+  - label_H_ZxZx_qqtauhtauh
+  - label_H_ZxZx_qtauhtaue
+  - label_H_ZxZx_qtauhtaum
+  - label_H_ZxZx_qtauhtauh
+  - label_H_ZxZxStar_bbbb
+  - label_H_ZxZxStar_bbcc
+  - label_H_ZxZxStar_bbss
+  - label_H_ZxZxStar_bbqq
+  - label_H_ZxZxStar_cccc
+  - label_H_ZxZxStar_ccss
+  - label_H_ZxZxStar_ccqq
+  - label_H_ZxZxStar_ssss
+  - label_H_ZxZxStar_ssqq
+  - label_H_ZxZxStar_qqqq
+  - label_H_ZxZxStar_bbb
+  - label_H_ZxZxStar_bbc
+  - label_H_ZxZxStar_bbs
+  - label_H_ZxZxStar_bbq
+  - label_H_ZxZxStar_ccb
+  - label_H_ZxZxStar_ccc
+  - label_H_ZxZxStar_ccs
+  - label_H_ZxZxStar_ccq
+  - label_H_ZxZxStar_ssb
+  - label_H_ZxZxStar_ssc
+  - label_H_ZxZxStar_sss
+  - label_H_ZxZxStar_ssq
+  - label_H_ZxZxStar_qqb
+  - label_H_ZxZxStar_qqc
+  - label_H_ZxZxStar_qqs
+  - label_H_ZxZxStar_qqq
+  - label_H_ZxZxStar_bbee
+  - label_H_ZxZxStar_bbmm
+  - label_H_ZxZxStar_bbe
+  - label_H_ZxZxStar_bbm
+  - label_H_ZxZxStar_bee
+  - label_H_ZxZxStar_bmm
+  - label_H_ZxZxStar_bbtauhtaue
+  - label_H_ZxZxStar_bbtauhtaum
+  - label_H_ZxZxStar_bbtauhtauh
+  - label_H_ZxZxStar_btauhtaue
+  - label_H_ZxZxStar_btauhtaum
+  - label_H_ZxZxStar_btauhtauh
+  - label_H_ZxZxStar_ccee
+  - label_H_ZxZxStar_ccmm
+  - label_H_ZxZxStar_cce
+  - label_H_ZxZxStar_ccm
+  - label_H_ZxZxStar_cee
+  - label_H_ZxZxStar_cmm
+  - label_H_ZxZxStar_cctauhtaue
+  - label_H_ZxZxStar_cctauhtaum
+  - label_H_ZxZxStar_cctauhtauh
+  - label_H_ZxZxStar_ctauhtaue
+  - label_H_ZxZxStar_ctauhtaum
+  - label_H_ZxZxStar_ctauhtauh
+  - label_H_ZxZxStar_ssee
+  - label_H_ZxZxStar_ssmm
+  - label_H_ZxZxStar_sse
+  - label_H_ZxZxStar_ssm
+  - label_H_ZxZxStar_see
+  - label_H_ZxZxStar_smm
+  - label_H_ZxZxStar_sstauhtaue
+  - label_H_ZxZxStar_sstauhtaum
+  - label_H_ZxZxStar_sstauhtauh
+  - label_H_ZxZxStar_stauhtaue
+  - label_H_ZxZxStar_stauhtaum
+  - label_H_ZxZxStar_stauhtauh
+  - label_H_ZxZxStar_qqee
+  - label_H_ZxZxStar_qqmm
+  - label_H_ZxZxStar_qqe
+  - label_H_ZxZxStar_qqm
+  - label_H_ZxZxStar_qee
+  - label_H_ZxZxStar_qmm
+  - label_H_ZxZxStar_qqtauhtaue
+  - label_H_ZxZxStar_qqtauhtaum
+  - label_H_ZxZxStar_qqtauhtauh
+  - label_H_ZxZxStar_qtauhtaue
+  - label_H_ZxZxStar_qtauhtaum
+  - label_H_ZxZxStar_qtauhtauh
+  - label_H_HV_aabb
+  - label_H_HV_aacc
+  - label_H_HV_aass
+  - label_H_HV_aaqq
+  - label_H_HV_aabc
+  - label_H_HV_aacs
+  - label_H_HV_aabq
+  - label_H_HV_aacq
+  - label_H_HV_aasq
+  - label_H_HV_aagg
+  - label_H_HV_aaee
+  - label_H_HV_aamm
+  - label_H_HV_aatauhtaue
+  - label_H_HV_aatauhtaum
+  - label_H_HV_aatauhtauh
+  - label_H_HV_aab
+  - label_H_HV_aac
+  - label_H_HV_aas
+  - label_H_HV_aaq
+  - label_H_HV_aag
+  - label_H_HV_aae
+  - label_H_HV_aam
+  - label_H_HV_aataue
+  - label_H_HV_aataum
+  - label_H_HV_aatauh
+  - label_H_HV_abb
+  - label_H_HV_acc
+  - label_H_HV_ass
+  - label_H_HV_aqq
+  - label_H_HV_abc
+  - label_H_HV_acs
+  - label_H_HV_abq
+  - label_H_HV_acq
+  - label_H_HV_asq
+  - label_H_HV_agg
+  - label_H_HV_aee
+  - label_H_HV_amm
+  - label_H_HV_atauhtaue
+  - label_H_HV_atauhtaum
+  - label_H_HV_atauhtauh
   - label_QCD_bb
   - label_QCD_cc
   - label_QCD_b
   - label_QCD_c
   - label_QCD_others
   - label_H_ggg
+
+# Keep the reference physics observers available in this cache, plus VR identities/R.
+# Original ParticleNet/ParT score observers are absent from VRslim and are omitted.
 observers:
 - event_no
 - fj_label
@@ -607,11 +681,12 @@ observers:
 - fj_label_raw
 - fj_label_legacy
 - event_split
-monitor_variables: []
+
+# Original pT/mass bins, flat prescription and class weights are retained.
+# Refit each R slice on VR training events; the reference AK8 2-D histograms do not apply.
 weights:
   use_precomputed_weights: false
   reweight_method: flat
-  reweight_slice_axis: fj_jetR
   reweight_vars:
     fj_pt:
     - 200
@@ -921,4 +996,5 @@ weights:
   - 1
   - 0.16
   reweight_hists: null
+  reweight_slice_axis: fj_jetR
   reweight_chunk_size: 4
