@@ -1,10 +1,27 @@
 import math
 import awkward as ak
+import numpy as np
+import numba as nb
 import tqdm
 import re
 import traceback
 from .tools import _concat
 from ..logger import _logger
+
+
+def _attach_source_entry_idx(table, start, requested_branches):
+    """Add a missing ``entry_idx`` column with zero-based source-file row numbers.
+
+    Only add the column when requested, and preserve an existing column.
+    ``start`` is the row offset of the loaded slice in its source file;
+    numbering is local to each file and is assigned before any selection.
+    This changes the in-memory table only, not the file on disk.
+    """
+    if 'entry_idx' not in requested_branches or 'entry_idx' in ak.fields(table):
+        return table
+    n = len(table)
+    idx0 = 0 if start is None else int(start)
+    return ak.with_field(table, np.arange(idx0, idx0 + n, dtype=np.int64), 'entry_idx')
 
 
 def _read_hdf5(filepath, branches, load_range=None):
@@ -20,9 +37,7 @@ def _read_hdf5(filepath, branches, load_range=None):
         outputs[k] = v[start:stop]
     return ak.Array(outputs)
 
-import awkward as ak
-import numpy as np
-import numba as nb
+
 @nb.njit
 def retreive_length(target, builder):
     for t in target:
@@ -280,10 +295,10 @@ def _read_root(filepath, branches, load_range=None, treename=None):
     #specific_vars_included = {}
 
     def remove_branch(branches, filepath):
-        hack_branches = set()
-        for new_branch_dict in specific_vars.values():
-            hack_branches.update(new_branch_dict.keys())
-        branches = list(set(branches) - (hack_branches & set(branches)))
+        # Only skip stored branches whose values a matching rule will supply.
+        for expr, new_branch_dict in specific_vars.items():
+            if eval(expr):
+                branches = list(set(branches) - set(new_branch_dict.keys()))
         for expr, new_branch_list in specific_vars_included.items():
             if eval(expr):
                 branches = list(set(branches) | set(new_branch_list))
@@ -335,8 +350,7 @@ def _read_root(filepath, branches, load_range=None, treename=None):
     nent = len(outputs)
     add_new_branch(outputs, filepath, nent, branches)
     # print('//', filepath, ak.fields(outputs))
-
-    return outputs
+    return _attach_source_entry_idx(outputs, start, branches)
 
 
 def _read_awkd(filepath, branches, load_range=None):
@@ -353,12 +367,22 @@ def _read_awkd(filepath, branches, load_range=None):
 
 
 def _read_parquet(filepath, branches, load_range=None):
-    outputs = ak.from_parquet(filepath, columns=branches)
+    branches = list(branches)
+    columns = branches
+    # Read a stored entry_idx if present; otherwise add source-file row numbers below.
+    if 'entry_idx' in branches:
+        import pyarrow.parquet as pq
+        if 'entry_idx' not in pq.read_schema(filepath).names:
+            columns = [b for b in branches if b != 'entry_idx']
+    outputs = ak.from_parquet(filepath, columns=columns)
+    n_full = len(outputs)
     if load_range is not None:
-        start = math.trunc(load_range[0] * len(outputs))
-        stop = max(start + 1, math.trunc(load_range[1] * len(outputs)))
+        start = math.trunc(load_range[0] * n_full)
+        stop = max(start + 1, math.trunc(load_range[1] * n_full))
         outputs = outputs[start:stop]
-    return outputs
+    else:
+        start = 0
+    return _attach_source_entry_idx(outputs, start, branches)
 
 
 def _read_files(filelist, branches, load_ranges=None, show_progressbar=False, **kwargs):

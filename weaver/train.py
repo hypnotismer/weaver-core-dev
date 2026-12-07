@@ -1153,6 +1153,10 @@ def _main(args):
 
             if 'train' in args.run_mode or (len(args.run_mode) == 1 and args.run_mode[0] == 'train-only'): # preserve the original behavior
                 _logger.info('Epoch #%d training' % epoch)
+                raw_model = model.module if isinstance(
+                    model, (torch.nn.DataParallel, torch.nn.parallel.DistributedDataParallel)) else model
+                if getattr(raw_model, 'mod_probe_fc', None) is not None:
+                    raw_model._probe_val_loader = val_loader
                 train_loss = train(model, loss_func, opt, scheduler, train_loader, dev, epoch,
                     steps_per_epoch=args.steps_per_epoch, grad_scaler=grad_scaler, tb_helper=tb)
                 # train_loader.dataset.restart_at_curr_pos()

@@ -412,11 +412,16 @@ class CLIPLoss(torch.nn.Module):
         Computes the CLIP loss and classification loss
     '''
 
-    def __init__(self, clip_mode=None, beta=1., alpha=1., cont_norm='by_total', cont_min_n=2):
+    def __init__(
+            self, clip_mode=None, beta=1., alpha=1., cont_norm='by_total', cont_min_n=2,
+            binary_weight=1., binary_sig_end=161, binary_bkg_start=161):
         super().__init__()
         self.clip_mode = clip_mode
         self.beta = beta
         self.alpha = alpha
+        self.binary_weight = float(binary_weight)
+        self.binary_sig_end = int(binary_sig_end)
+        self.binary_bkg_start = int(binary_bkg_start)
         # cont_norm:
         # - 'none': no normalization
         # - 'by_total': scale loss_cont by (n_eff / n_total) to reduce per-batch weight drift
@@ -426,6 +431,19 @@ class CLIPLoss(torch.nn.Module):
         self.cont_norm_ref_n = None  # optional reference, used when cont_norm == 'by_fixed'
         if clip_mode in ['clip-only', 'clip-with-cls', 'clip-with-gencls']:
             self.logit_scale = nn.Parameter(torch.ones([]) * np.log(1 / 0.07))
+
+    def _grouped_binary_loss(self, logits, labels):
+        if (
+                logits is None or self.binary_weight == 0.
+                or logits.size(1) <= self.binary_bkg_start
+                or self.binary_sig_end <= 0):
+            return torch.tensor(0., device=labels.device)
+
+        sig_logits = torch.logsumexp(logits[:, :self.binary_sig_end], dim=1)
+        bkg_logits = torch.logsumexp(logits[:, self.binary_bkg_start:], dim=1)
+        grouped_logits = torch.stack([sig_logits, bkg_logits], dim=1)
+        grouped_labels = labels.ge(self.binary_bkg_start).long()
+        return F.cross_entropy(grouped_logits, grouped_labels)
 
     def forward(self, logits, x_mod, x_gen, labels):
         '''
@@ -439,6 +457,7 @@ class CLIPLoss(torch.nn.Module):
             loss_cls = F.cross_entropy(logits, labels)
         else:
             loss_cls = torch.tensor(0., device=labels.device)
+        loss_binary = self._grouped_binary_loss(logits, labels)
 
         # CLIP constrastive learning
         # normalize the features
@@ -448,8 +467,8 @@ class CLIPLoss(torch.nn.Module):
             # 太小的 n_eff 不具有有效的对比学习信号，直接跳过以避免抖动
             if n_eff < self.cont_min_n:
                 loss_cont = torch.tensor(0., device=labels.device)
-                loss = self.beta * loss_cls + self.alpha * loss_cont
-                return loss, loss_cls, loss_cont
+                loss = self.beta * loss_cls + self.alpha * loss_cont + self.binary_weight * loss_binary
+                return loss, loss_cls, loss_cont, loss_binary
 
             x_mod = x_mod / x_mod.norm(dim=-1, keepdim=True)
             x_gen = x_gen / x_gen.norm(dim=-1, keepdim=True)
@@ -473,8 +492,8 @@ class CLIPLoss(torch.nn.Module):
         else:
             loss_cont = torch.tensor(0., device=labels.device)
 
-        loss = self.beta * loss_cls + self.alpha * loss_cont
-        return loss, loss_cls, loss_cont
+        loss = self.beta * loss_cls + self.alpha * loss_cont + self.binary_weight * loss_binary
+        return loss, loss_cls, loss_cont, loss_binary
 
 
 def get_model(data_config, **kwargs):
@@ -535,6 +554,9 @@ def get_model(data_config, **kwargs):
         gen_cont_fc_parmas=[],
         cont_norm='by_total',  # 对比损失归一化方式，默认按 (n_eff / n_total) 缩放
         cont_min_n=2,          # 有效对比样本数小于该值时跳过对比损失
+        binary_weight=1.,      # grouped signal-vs-QCD CE loss weight
+        binary_sig_end=161,    # signal labels: [0, binary_sig_end)
+        binary_bkg_start=161,  # QCD labels: [binary_bkg_start, num_classes)
         init_path=None,
         init_opts=dict(),
         beta=1., # loss weight for cls loss
@@ -586,6 +608,9 @@ def get_loss(data_config, **kwargs):
         alpha=clip_kw['alpha'],
         cont_norm=clip_kw.get('cont_norm', 'by_total'),
         cont_min_n=clip_kw.get('cont_min_n', 2),
+        binary_weight=clip_kw.get('binary_weight', 1.),
+        binary_sig_end=clip_kw.get('binary_sig_end', 161),
+        binary_bkg_start=clip_kw.get('binary_bkg_start', 161),
     )
 
 
@@ -615,6 +640,7 @@ def train_classification_sophon_clip(
     total_loss = 0
     total_loss_cls = 0
     total_loss_cont = 0
+    total_loss_binary = 0
     num_batches = 0
     total_correct = 0
     entry_count = 0
@@ -633,7 +659,7 @@ def train_classification_sophon_clip(
                     logits, x_mod, x_gen = model(*inputs, label)
                 else:
                     logits, x_mod, x_gen = model(*inputs)
-                loss, loss_cls, loss_cont = loss_func(logits, x_mod, x_gen, label)
+                loss, loss_cls, loss_cont, loss_binary = loss_func(logits, x_mod, x_gen, label)
             if grad_scaler is None:
                 loss.backward()
                 opt.step()
@@ -648,6 +674,7 @@ def train_classification_sophon_clip(
             loss = loss.item()
             loss_cls = loss_cls.item()
             loss_cont = loss_cont.item()
+            loss_binary = loss_binary.item()
 
             num_examples = label.shape[0]
             label_counter.update(label.numpy(force=True))
@@ -656,10 +683,12 @@ def train_classification_sophon_clip(
             total_loss += loss
             total_loss_cls += loss_cls
             total_loss_cont += loss_cont
+            total_loss_binary += loss_binary
             tq_dict = {
                 'lr': '%.2e' % scheduler.get_last_lr()[0] if scheduler else opt.defaults['lr'],
                 'LossCls': '%.5f' % loss_cls,
                 'LossCont': '%.5f' % loss_cont,
+                'LossBinary': '%.5f' % loss_binary,
                 'Loss': '%.5f' % loss,
                 'AvgLoss': '%.5f' % (total_loss / num_batches),
             }
@@ -689,6 +718,7 @@ def train_classification_sophon_clip(
             ("Loss/train (epoch)", total_loss / num_batches, epoch),
             ("LossCls/train (epoch)", total_loss_cls / num_batches, epoch),
             ("LossCont/train (epoch)", total_loss_cont / num_batches, epoch),
+            ("LossBinary/train (epoch)", total_loss_binary / num_batches, epoch),
         ])
         if logits is not None:
             tb_helper.write_scalars([
@@ -713,6 +743,7 @@ def evaluate_classification_sophon_clip(model, test_loader, dev, epoch, for_trai
     total_loss = 0
     total_loss_cls = 0
     total_loss_cont = 0
+    total_loss_binary = 0
     num_batches = 0
     total_correct = 0
     entry_count = 0
@@ -738,14 +769,15 @@ def evaluate_classification_sophon_clip(model, test_loader, dev, epoch, for_trai
                 else:
                     logits, x_mod, x_gen = model(*inputs)
                 if loss_func is not None:
-                    loss, loss_cls, loss_cont = loss_func(logits, x_mod, x_gen, label)
+                    loss, loss_cls, loss_cont, loss_binary = loss_func(logits, x_mod, x_gen, label)
                 else: # for test mode
-                    loss, loss_cls, loss_cont = torch.tensor(0.), torch.tensor(0.), torch.tensor(0.)
+                    loss, loss_cls, loss_cont, loss_binary = torch.tensor(0.), torch.tensor(0.), torch.tensor(0.), torch.tensor(0.)
 
                 # all-reduce the loss
                 loss = AllGather.apply(loss.unsqueeze(0)).mean().item()
                 loss_cls = AllGather.apply(loss_cls.unsqueeze(0)).mean().item()
                 loss_cont = AllGather.apply(loss_cont.unsqueeze(0)).mean().item()
+                loss_binary = AllGather.apply(loss_binary.unsqueeze(0)).mean().item()
 
                 # all-gather the scores and labels
                 if logits is not None:
@@ -767,9 +799,11 @@ def evaluate_classification_sophon_clip(model, test_loader, dev, epoch, for_trai
                 total_loss += loss * num_examples
                 total_loss_cls += loss_cls * num_examples
                 total_loss_cont += loss_cont * num_examples
+                total_loss_binary += loss_binary * num_examples
                 tq_dict = {
                     'LossCls': '%.5f' % loss_cls,
                     'LossCont': '%.5f' % loss_cont,
+                    'LossBinary': '%.5f' % loss_binary,
                     'Loss': '%.5f' % loss,
                     'AvgLoss': '%.5f' % (total_loss / count),
                 }
@@ -798,6 +832,7 @@ def evaluate_classification_sophon_clip(model, test_loader, dev, epoch, for_trai
             ("Loss/%s (epoch)" % tb_mode, total_loss / count, epoch),
             ("LossCls/%s (epoch)" % tb_mode, total_loss_cls / count, epoch),
             ("LossCont/%s (epoch)" % tb_mode, total_loss_cont / count, epoch),
+            ("LossBinary/%s (epoch)" % tb_mode, total_loss_binary / count, epoch),
         ])
         if logits is not None:
             tb_helper.write_scalars([

@@ -303,6 +303,11 @@ def evaluate_classification_sophon(model, test_loader, dev, epoch, for_training=
 
     scores = np.concatenate(scores)
     labels = {k: _concat(v) for k, v in labels.items()}
+    # Backward/forward compatibility:
+    # - for `labels.type: simple`, DataConfig generates label key `_label_`
+    # - some customized eval/save code expects `truth_label`
+    if 'truth_label' not in labels:
+        labels['truth_label'] = labels[data_config.label_names[0]]
 
     # customized evaluation: making ROC curves for tensorboard monitoring
     if tb_helper and for_training:
@@ -334,8 +339,16 @@ def evaluate_classification_sophon(model, test_loader, dev, epoch, for_training=
         ax.plot(np.linspace(0, 1, 1000), np.linspace(0, 1, 1000), linestyle='--', color='gray', label='Random guess')
 
         for name_sig, name_bkg in comp_list:
-            discr = scores_dict[name_sig] / (scores_dict[name_sig] + scores_dict[name_bkg])
-            discr_sig, discr_bkg = discr[flag_dict[name_sig]], discr[flag_dict[name_bkg]]
+            # Softmax can underflow both classes to exact 0. Leave every finite
+            # ratio unchanged, and keep only those entries in this ROC.
+            sig = scores_dict[name_sig]
+            bkg = scores_dict[name_bkg]
+            denom = sig + bkg
+            discr = np.divide(sig, denom, out=np.full_like(sig, np.nan), where=denom > 0)
+            discr_sig = discr[flag_dict[name_sig]]
+            discr_bkg = discr[flag_dict[name_bkg]]
+            discr_sig = discr_sig[np.isfinite(discr_sig)]
+            discr_bkg = discr_bkg[np.isfinite(discr_bkg)]
             fpr, tpr, _ = m.roc_curve(
                 np.concatenate([np.ones_like(discr_sig), np.zeros_like(discr_bkg)]),
                 np.concatenate([discr_sig, discr_bkg])
@@ -386,6 +399,8 @@ def save_classification_sophon(args, data_config, scores, labels, observers):
     label_stored = network_options.get('label_stored', label_cls_nodes) # by default, store all classification node scores
 
     output = {}
+    if 'truth_label' not in labels:
+        labels['truth_label'] = labels[data_config.label_names[0]]
     output['cls_index'] = labels['truth_label'] # classes can be too many, only store the index
     for idx, label_name in enumerate(label_cls_nodes):
         if label_name in label_stored:

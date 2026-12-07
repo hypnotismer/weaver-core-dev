@@ -8,7 +8,7 @@ selection: >-
     (
       ((fj_label >= 309) & (fj_label < 314) & (event_no%7!=0)) |
       ((fj_label >= 0) & (fj_label <= 16) & (event_no%7!=0)) |
-      (fj_label==24)
+      ((fj_label==24) & (event_no%7!=0))
     )
 ### selection to apply at test time (i.e., when running w/ --predict)
 # starting from v8: we have dedicated QCD dataset for test only - they compose of 1/7 full events.
@@ -18,9 +18,9 @@ selection: >-
 test_time_selection: >-
     (jet_tightId==1) & (jet_no<2) &
     (
-      ((fj_label >= 309) & (fj_label < 314) & (event_no%7==0)) |
-      ((fj_label >= 0) & (fj_label <= 16) & (event_no%7==0)) |
-      (fj_label==24)
+      ((fj_label >= 309) & (fj_label < 314) & (event_no%7==0) & ((event_label==2000) | (event_label==3000) | (event_label==4000) | (event_label==5000) | (event_label==6000))) |
+      ((fj_label >= 0) & (fj_label <= 16) & (event_no%7==0) & ((event_label==2000) | (event_label==3000) | (event_label==4000) | (event_label==5000) | (event_label==6000))) |
+      ((fj_label==24) & (event_label==1000) & (event_no%7==0))
     )
 
 new_variables:
@@ -256,6 +256,8 @@ observers:
     - fj_sdmass
 
 
+
+
 weights:
     ### [option 1] use precomputed weights stored in the input files
     # use_precomputed_weights: true
@@ -296,7 +298,7 @@ weights:
         3.591,
         0.5491,
         365.34,
-        1000
+        2000
       ]
     reweight_hists:
 

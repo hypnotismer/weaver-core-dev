@@ -941,9 +941,22 @@ class TensorboardHelper(object):
 
     def __init__(self, tb_comment, tb_custom_fn):
         self.tb_comment = tb_comment
+        import os
+        import socket
+        from datetime import datetime
         from torch.utils.tensorboard import SummaryWriter
-        self.writer = SummaryWriter(comment=self.tb_comment)
-        _logger.info('Create Tensorboard summary writer with comment %s' % self.tb_comment)
+        # Use TENSORBOARD_DIR as the log root (absolute or relative), falling back
+        # to WEAVER_DATA_ROOT/runs or ./runs. Create a subdirectory for each run.
+        runs_root = os.environ.get('TENSORBOARD_DIR')
+        if not runs_root:
+            weaver_root = os.environ.get('WEAVER_DATA_ROOT')
+            runs_root = os.path.join(weaver_root, 'runs') if weaver_root else os.path.join('.', 'runs')
+        os.makedirs(runs_root, exist_ok=True)
+        current_time = datetime.now().strftime('%b%d_%H-%M-%S')
+        log_dir = os.path.join(
+            runs_root, current_time + '_' + socket.gethostname() + (self.tb_comment or ''))
+        self.writer = SummaryWriter(log_dir=log_dir)
+        _logger.info('Create Tensorboard summary writer log_dir=%s comment=%s' % (log_dir, self.tb_comment))
 
         # initiate the batch state
         self.batch_train_count = 0

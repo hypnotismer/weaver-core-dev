@@ -1,0 +1,192 @@
+treename: null
+selection: (jet_pt > 200) & (jet_pt < 2500) & (jet_sdmass > 0)
+test_time_selection: null
+preprocess:
+  method: manual
+  data_fraction: 0.5
+  params: null
+new_variables:
+  part_mask: ak.ones_like(part_energy)
+  part_pt: np.hypot(part_px, part_py)
+  part_pt_log: np.log(part_pt)
+  part_e_log: np.log(part_energy)
+  part_logptrel: np.log(part_pt/jet_pt)
+  part_logerel: np.log(part_energy/jet_energy)
+  part_deltaR: np.hypot(part_deta, part_dphi)
+  part_d0: np.tanh(part_d0val)
+  part_dz: np.tanh(part_dzval)
+  label_QCD: ((jet_label >= 161) & (jet_label < 188))
+  label_Xplus: (ak.fill_none(ak.firsts(aux_genpart_pid), -100) == 24)
+  label_Xminus: (ak.fill_none(ak.firsts(aux_genpart_pid), -100) == -24)
+  jet_label_index_wplus: np.argmax(np.stack([label_Xplus, label_Xminus, label_QCD],
+    1), 1)
+  truth_label: jet_label_index_wplus
+inputs:
+  pf_points:
+    length: 128
+    pad_mode: wrap
+    vars:
+    - - part_deta
+      - null
+    - - part_dphi
+      - null
+  pf_features:
+    length: 128
+    pad_mode: wrap
+    vars:
+    - - part_pt_log
+      - 1.7
+      - 0.7
+    - - part_e_log
+      - 2.0
+      - 0.7
+    - - part_logptrel
+      - -4.7
+      - 0.7
+    - - part_logerel
+      - -4.7
+      - 0.7
+    - - part_deltaR
+      - 0.2
+      - 4.0
+    - - part_charge
+      - null
+    - - part_isChargedHadron
+      - null
+    - - part_isNeutralHadron
+      - null
+    - - part_isPhoton
+      - null
+    - - part_isElectron
+      - null
+    - - part_isMuon
+      - null
+    - - part_d0
+      - null
+    - - part_d0err
+      - 0
+      - 1
+      - 0
+      - 1
+    - - part_dz
+      - null
+    - - part_dzerr
+      - 0
+      - 1
+      - 0
+      - 1
+    - - part_deta
+      - null
+    - - part_dphi
+      - null
+  pf_vectors:
+    length: 128
+    pad_mode: wrap
+    vars:
+    - - part_px
+      - null
+    - - part_py
+      - null
+    - - part_pz
+      - null
+    - - part_energy
+      - null
+  pf_mask:
+    length: 128
+    pad_mode: constant
+    vars:
+    - - part_mask
+      - null
+labels:
+  type: custom
+  value:
+    truth_label: jet_label_index_wplus
+observers:
+- jet_pt
+- jet_eta
+- jet_phi
+- jet_energy
+- jet_nparticles
+- jet_sdmass
+- jet_tau1
+- jet_tau2
+- jet_tau3
+- jet_tau4
+monitor_variables: []
+weights:
+  use_precomputed_weights: false
+  reweight_method: flat
+  reweight_vars:
+    jet_pt:
+    - 200
+    - 240
+    - 287
+    - 344
+    - 412
+    - 493
+    - 590
+    - 707
+    - 847
+    - 1014
+    - 1215
+    - 1455
+    - 1743
+    - 2087
+    - 2500
+    jet_sdmass:
+    - 0
+    - .inf
+  reweight_classes:
+  - label_Xplus
+  - label_Xminus
+  - label_QCD
+  class_weights:
+  - 1
+  - 1
+  - 2
+  reweight_hists:
+    label_Xplus:
+    - - 0.5677982568740845
+    - - 0.5677982568740845
+    - - 0.4814997613430023
+    - - 0.4387134313583374
+    - - 0.4164091646671295
+    - - 0.4017476737499237
+    - - 0.3894987106323242
+    - - 0.386430025100708
+    - - 0.3843003511428833
+    - - 0.3837038576602936
+    - - 0.39076298475265503
+    - - 0.4073009490966797
+    - - 0.44781818985939026
+    - - 0.5609750151634216
+    label_Xminus:
+    - - 0.5549660325050354
+    - - 0.5468378067016602
+    - - 0.46651849150657654
+    - - 0.431143581867218
+    - - 0.41125860810279846
+    - - 0.4002329409122467
+    - - 0.38845333456993103
+    - - 0.3845932185649872
+    - - 0.38452214002609253
+    - - 0.38296371698379517
+    - - 0.3907028138637543
+    - - 0.4059736132621765
+    - - 0.44839048385620117
+    - - 0.5549660325050354
+    label_QCD:
+    - - 0.7683263421058655
+    - - 0.7928159832954407
+    - - 0.7986960411071777
+    - - 0.8178877830505371
+    - - 0.843662679195404
+    - - 0.8639425039291382
+    - - 0.8777043223381042
+    - - 0.8973382711410522
+    - - 0.8999999761581421
+    - - 0.8850110173225403
+    - - 0.8731359243392944
+    - - 0.8660696744918823
+    - - 0.8856719136238098
+    - - 0.8999999761581421

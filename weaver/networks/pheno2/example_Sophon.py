@@ -77,6 +77,11 @@ def get_model(data_config, **kwargs):
     cfg.update(**kwargs)
     _logger.info('Model config: %s' % str(cfg))
 
+    # save-time options from -o; do not pass into ParticleTransformer
+    cfg.pop('eval_kw', None)
+    cfg.pop('label_cls_nodes', None)
+    cfg.pop('label_stored', None)
+
     model = ParticleTransformerSophonWrapper(**cfg)
 
     model_info = {
@@ -99,6 +104,12 @@ def get_train_fn(data_config, **kwargs):
 
 def get_evaluate_fn(data_config, **kwargs):
     return evaluate_classification_sophon
+
+
+def get_save_fn(data_config, **kwargs):
+    # reuse existing save (handles truth_label)
+    from networks.pheno2.example_SophonSharedBody import save_classification_sophon
+    return save_classification_sophon
 
 
 # Customized training and evaluation functions for Sophon
@@ -217,7 +228,7 @@ def evaluate_classification_sophon(model, test_loader, dev, epoch, for_training=
                     labels[k].append(v.numpy(force=True))
                 if not for_training:
                     for k, v in Z.items():
-                        observers[k].append(v)
+                        observers[k].append(v.numpy(force=True))
 
                 num_examples = label.shape[0]
                 label_counter.update(label.numpy(force=True))
@@ -255,7 +266,8 @@ def evaluate_classification_sophon(model, test_loader, dev, epoch, for_training=
     labels = {k: _concat(v) for k, v in labels.items()}
 
     # customized evaluation: making ROC curves for tensorboard monitoring
-    if tb_helper:
+    # skip on predict/test (e.g. Res2P-only has no QCD labels)
+    if tb_helper and for_training:
         scores_dict = {
             'Xbb': scores[:, 0],
             'Xcc': scores[:, 1],
