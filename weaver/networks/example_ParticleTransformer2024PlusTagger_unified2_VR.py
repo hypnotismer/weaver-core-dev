@@ -1,6 +1,5 @@
 """GloParT with a continuous jet-radius input and the original hybrid loss."""
 
-import copy
 import os
 
 import torch
@@ -14,6 +13,7 @@ _baseline = import_module(os.path.join(os.path.dirname(__file__),
 get_loss = _baseline.get_loss
 get_train_fn = _baseline.get_train_fn
 get_evaluate_fn = _baseline.get_evaluate_fn
+get_save_fn = _baseline.get_save_fn
 
 
 class ParticleTransformerTaggerWithRadius(nn.Module):
@@ -79,18 +79,3 @@ def get_model(data_config, **kwargs):
     }
     info['dynamic_axes']['output'] = {0: 'N'}
     return model, info
-
-
-def get_save_fn(data_config, **kwargs):
-    def save(args, config, scores, labels, observers):
-        # Keep the baseline score/regression writer and supply explicit node names.
-        args = copy.copy(args)
-        args.network_option = list(args.network_option)
-        options = dict(args.network_option)
-        names = config.options['labels']['class_names']
-        if 'label_cls_nodes' not in options:
-            args.network_option.append(('label_cls_nodes', repr(names)))
-        if 'label_stored' not in options:
-            args.network_option.append(('label_stored', repr(names)))
-        return _baseline.save_hybrid(args, config, scores, labels, observers)
-    return save
