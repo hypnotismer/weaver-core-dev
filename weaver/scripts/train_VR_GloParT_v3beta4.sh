@@ -1,5 +1,7 @@
 #!/bin/bash
-# Called by train_vr.sh; also accepts run/dryrun/check directly.
+# Called by train_vr.sh; dryrun trains without TensorBoard or the training log file.
+# Isolate exit, exec and shell options when this script is sourced.
+(
 set -euo pipefail
 RUN=${1:?mode required}
 GPUS=${2:-0}
@@ -16,10 +18,11 @@ VR_DATA_DIR=${VR_DATA_DIR:-/publicfs/cms/user/kouzx/dnntuples/VRslim-v1-parquet}
 manifest=${VR_MANIFEST:-$weaver_dir/data_new/inclv10/vr_parquet_manifest.json}
 python_bin=${WEAVER_PYTHON:-/afs/ihep.ac.cn/users/k/kouzx/publicfs/miniconda3/envs/weaver/bin/python}
 output_root=${WEAVER_DATA_ROOT:-$weaver_dir}
-prepared="$output_root/model/$PREFIX/data_config.yaml"
+# Keep the fitted weight YAML/provenance in the project when redirecting training outputs.
+prepared="$weaver_dir/model/$PREFIX/data_config.yaml"
 export PYTHONDONTWRITEBYTECODE=1
 export OMP_NUM_THREADS=${OMP_NUM_THREADS:-2} OPENBLAS_NUM_THREADS=${OPENBLAS_NUM_THREADS:-1} MKL_NUM_THREADS=${MKL_NUM_THREADS:-2}
-export TENSORBOARD_DIR=${TENSORBOARD_DIR:-$output_root/runs}
+export TENSORBOARD_DIR="$output_root/runs"
 
 samples=(
     t_h2p:BulkGravitonToHHTo4QGluLTau_MX-600to6000_MH-15to250
@@ -55,7 +58,6 @@ args=(
     --extra-selection-train 'event_split<8000' --extra-selection-val 'event_split>=8000'
     --data-train "${data[@]}" --data-val "${data[@]}"
     --model-prefix "$output_root/model/$PREFIX/net"
-    --log-file "$output_root/logs/$PREFIX/train.log"
     --predict-output "$output_root/predict/$PREFIX/pred.root"
 )
 # Match the baseline's fixed-size epochs, drawing from the full dataset pool.
@@ -73,14 +75,20 @@ if [[ ${VR_FULL_EPOCH:-0} != 1 ]]; then
     if [[ $train_steps == false ]]; then args+=(--samples-per-epoch "${VR_SAMPLES_PER_EPOCH:-7680000}"); fi
     if [[ $val_steps == false ]]; then args+=(--samples-per-epoch-val "${VR_SAMPLES_PER_EPOCH_VAL:-1280000}"); fi
 fi
-if [[ ${DISABLE_TENSORBOARD:-false} != true ]]; then args+=(--tensorboard "_$PREFIX"); fi
+if [[ $RUN == run ]]; then
+    args+=(--log-file "$output_root/logs/$PREFIX/train.log")
+    if [[ ${DISABLE_TENSORBOARD:-false} != true ]]; then args+=(--tensorboard "_$PREFIX"); fi
+fi
 if [[ $GPUS == cpu ]]; then args+=(--gpus ''); else args+=(--gpus "$GPUS" --use-amp); fi
 args+=("$@")
 
+prep=(--config "$config" --manifest "$manifest" --data-dir "$VR_DATA_DIR" --output "$prepared"
+      --log-file "$output_root/logs/$PREFIX/prepare_weights.log")
+if [[ ${VR_REMAKE_WEIGHTS:-0} == 1 ]]; then prep+=(--remake-weights); fi
+
 if [[ "$RUN" == dryrun ]]; then
-    printf 'Prepare/check: '; printf '%q ' "$python_bin" scripts/prepare_vr_training.py --config "$config" --manifest "$manifest" --data-dir "$VR_DATA_DIR" --output "$prepared"; printf '\n'
+    printf 'Prepare/check: '; printf '%q ' "$python_bin" -u scripts/prepare_vr_training.py "${prep[@]}"; printf '\n'
     printf 'Train: '; printf '%q ' "$python_bin" "${args[@]}"; printf '\n'
-    exit 0
 fi
 if [[ "$RUN" == check ]]; then
     exec "$python_bin" -u scripts/prepare_vr_training.py --config "$config" --manifest "$manifest" --data-dir "$VR_DATA_DIR" --check-only
@@ -90,10 +98,9 @@ if [[ $GPUS != cpu ]]; then
 import sys, torch
 ids = [int(x) for x in sys.argv[1].split(',')]
 if not torch.cuda.is_available() or max(ids) >= torch.cuda.device_count():
-    raise SystemExit('Requested GPUs are unavailable. Run inside the allocated GPU job; use check/dryrun on login nodes.')
+    raise SystemExit('Requested GPUs are unavailable. Run inside the allocated GPU job; use check on login nodes.')
 PY
 fi
-prep=(--config "$config" --manifest "$manifest" --data-dir "$VR_DATA_DIR" --output "$prepared")
-if [[ ${VR_REMAKE_WEIGHTS:-0} == 1 ]]; then prep+=(--remake-weights); fi
 "$python_bin" -u scripts/prepare_vr_training.py "${prep[@]}"
 exec "$python_bin" "${args[@]}"
+)

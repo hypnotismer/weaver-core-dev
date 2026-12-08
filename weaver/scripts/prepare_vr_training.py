@@ -125,6 +125,7 @@ def main():
     parser.add_argument('--manifest', required=True, type=Path)
     parser.add_argument('--data-dir', required=True, type=Path)
     parser.add_argument('--output', type=Path)
+    parser.add_argument('--log-file', type=Path, help='weight log path; defaults to next to the output YAML')
     parser.add_argument('--check-only', action='store_true')
     parser.add_argument('--remake-weights', action='store_true')
     args = parser.parse_args()
@@ -148,7 +149,8 @@ def main():
     provenance = dict(base_config_sha256=digest(args.config), manifest_sha256=digest(args.manifest),
                       cache_fingerprint=manifest['fingerprint'], train_selection=TRAIN_SELECTION)
     provenance['key'] = hashlib.sha256(json.dumps(provenance, sort_keys=True).encode()).hexdigest()
-    _configLogger('weaver', filename=str(args.output.parent/'prepare_weights.log'))
+    log_file = args.log_file if args.log_file is not None else args.output.parent/'prepare_weights.log'
+    _configLogger('weaver', filename=str(log_file))
     prepare_weights(cfg, file_dict, args.output, provenance, remake=args.remake_weights)
 
 
