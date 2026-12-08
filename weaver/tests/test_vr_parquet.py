@@ -138,7 +138,13 @@ class EntrypointTests(unittest.TestCase):
         manifest=json.loads((WEAVER/'data_new/inclv10/vr_parquet_manifest.json').read_text())
         cfg=prepare.validate_config(CONFIG,manifest)
         self.assertEqual(manifest['total_files'],32524)
-        result=subprocess.run(['bash','train_vr.sh','dryrun','0,1','--steps-per-epoch','1','--steps-per-epoch-val','1'],
+        # Preview the parameter-only launcher without changing its final source line.
+        preview='''source() {
+    builtin source "$1" dryrun 0,1 "${@:4}" --steps-per-epoch 1 --steps-per-epoch-val 1
+}
+builtin source ./train_vr.sh
+'''
+        result=subprocess.run(['bash','-c',preview],
                               cwd=WEAVER,text=True,stdout=subprocess.PIPE,stderr=subprocess.PIPE,check=True)
         command=shlex.split(next(line for line in result.stdout.splitlines() if line.startswith('Train: '))[7:])
         self.assertEqual(sum(arg.endswith('/*.parquet') for arg in command),38)
