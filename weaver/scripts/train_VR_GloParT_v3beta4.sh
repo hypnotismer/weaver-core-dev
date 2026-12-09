@@ -18,6 +18,14 @@ VR_DATA_DIR=${VR_DATA_DIR:-/publicfs/cms/user/kouzx/dnntuples/VRslim-v1-parquet}
 manifest=${VR_MANIFEST:-$weaver_dir/data_new/inclv10/vr_parquet_manifest.json}
 python_bin=${WEAVER_PYTHON:-/afs/ihep.ac.cn/users/k/kouzx/publicfs/miniconda3/envs/weaver/bin/python}
 output_root=${WEAVER_DATA_ROOT:-$weaver_dir}
+NGPUS=1
+launcher=("$python_bin")
+if [[ $GPUS == *,* ]]; then
+    IFS=',' read -r -a gpu_ids <<< "$GPUS"
+    NGPUS=${#gpu_ids[@]}
+    torchrun_bin="$(dirname "$python_bin")/torchrun"
+    launcher=("$torchrun_bin" --standalone --nnodes=1 --nproc_per_node="$NGPUS")
+fi
 # Prepared weights use Weaver's <source>.<md5>.auto.yaml next to the source config.
 export PYTHONDONTWRITEBYTECODE=1
 export OMP_NUM_THREADS=${OMP_NUM_THREADS:-2} OPENBLAS_NUM_THREADS=${OPENBLAS_NUM_THREADS:-1} MKL_NUM_THREADS=${MKL_NUM_THREADS:-2}
@@ -67,27 +75,44 @@ for arg in "$@"; do
         --steps-per-epoch|--steps-per-epoch=*) train_steps=true;;
         --steps-per-epoch-val|--steps-per-epoch-val=*) val_steps=true;;
         --backend|--backend=*|--copy-inputs|--data-train|--data-train=*|--data-val|--data-val=*|--data-config|--data-config=*|--extra-selection-train|--extra-selection-train=*|--extra-selection-val|--extra-selection-val=*)
-            echo "Set data/config through VR_* variables; this entry uses one shared loader and forbids $arg." >&2; exit 2;;
+            echo "Set data/config through VR_* variables; GPU arguments choose the backend; unsupported option: $arg" >&2; exit 2;;
     esac
 done
 if [[ ${VR_FULL_EPOCH:-0} != 1 ]]; then
-    if [[ $train_steps == false ]]; then args+=(--samples-per-epoch "${VR_SAMPLES_PER_EPOCH:-7680000}"); fi
+    # Match the original GloParT script: divide the global training sample count among ranks.
+    if [[ $train_steps == false ]]; then args+=(--samples-per-epoch "$(( ${VR_SAMPLES_PER_EPOCH:-7680000} / NGPUS ))"); fi
     if [[ $val_steps == false ]]; then args+=(--samples-per-epoch-val "${VR_SAMPLES_PER_EPOCH_VAL:-1280000}"); fi
 fi
 if [[ $RUN == run ]]; then
     args+=(--log-file "$output_root/logs/$PREFIX/train.log")
     if [[ ${DISABLE_TENSORBOARD:-false} != true ]]; then args+=(--tensorboard "_$PREFIX"); fi
 fi
-if [[ $GPUS == cpu ]]; then args+=(--gpus ''); else args+=(--gpus "$GPUS" --use-amp); fi
+if [[ $GPUS == cpu ]]; then
+    args+=(--gpus '')
+elif [[ $GPUS == *,* ]]; then
+    args+=(--backend nccl --use-amp)
+else
+    args+=(--gpus "$GPUS" --use-amp)
+fi
 args+=("$@")
 
 prep=(--config "$config" --manifest "$manifest" --data-dir "$VR_DATA_DIR"
       --log-file "$output_root/logs/$PREFIX/prepare_weights.log")
 if [[ ${VR_REMAKE_WEIGHTS:-0} == 1 ]]; then prep+=(--remake-weights); fi
 
+# train.py appends the rank to its log filename under DDP. Keep dryrun's rank
+# logs temporary on the executing node, rather than creating .000 files in weaver.
+ddp_log_dir=''
+if [[ $RUN == dryrun && $GPUS == *,* ]]; then
+    ddp_log_dir=$(mktemp -d "${TMPDIR:-/tmp}/vr_ddp_logs.XXXXXX")
+    trap 'rm -rf -- "$ddp_log_dir"' EXIT
+    args+=(--log-file "$ddp_log_dir/train.log")
+fi
 if [[ "$RUN" == dryrun ]]; then
     printf 'Prepare/check: '; printf '%q ' "$python_bin" -u scripts/prepare_vr_training.py "${prep[@]}"; printf '\n'
-    printf 'Train: '; printf '%q ' "$python_bin" "${args[@]}"; printf '\n'
+    printf 'Train: '
+    if [[ $GPUS == *,* ]]; then printf 'CUDA_VISIBLE_DEVICES=%q ' "$GPUS"; fi
+    printf '%q ' "${launcher[@]}" "${args[@]}"; printf '\n'
 fi
 if [[ "$RUN" == check ]]; then
     exec "$python_bin" -u scripts/prepare_vr_training.py --config "$config" --manifest "$manifest" --data-dir "$VR_DATA_DIR" --check-only
@@ -100,6 +125,12 @@ if not torch.cuda.is_available() or max(ids) >= torch.cuda.device_count():
     raise SystemExit('Requested GPUs are unavailable. Run inside the allocated GPU job; use check on login nodes.')
 PY
 fi
+# Prepare and verify the shared auto YAML once, before spawning distributed ranks.
 "$python_bin" -u scripts/prepare_vr_training.py "${prep[@]}"
-exec "$python_bin" "${args[@]}"
+if [[ $GPUS == *,* ]]; then export CUDA_VISIBLE_DEVICES="$GPUS"; fi
+if [[ -n $ddp_log_dir ]]; then
+    "${launcher[@]}" "${args[@]}"
+else
+    exec "${launcher[@]}" "${args[@]}"
+fi
 )
