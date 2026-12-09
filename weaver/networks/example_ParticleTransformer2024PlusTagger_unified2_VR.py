@@ -1,8 +1,12 @@
 """GloParT with a continuous jet-radius input and the original hybrid loss."""
 
 import os
+import time
+
+import tqdm
 
 import torch
+import torch.distributed as dist
 from torch import nn
 
 from utils.import_tools import import_module
@@ -12,8 +16,149 @@ _baseline = import_module(os.path.join(os.path.dirname(__file__),
                                      'example_ParticleTransformer2024PlusTagger_unified2.py'), 'GloParTBaseVR')
 get_loss = _baseline.get_loss
 get_train_fn = _baseline.get_train_fn
-get_evaluate_fn = _baseline.get_evaluate_fn
 get_save_fn = _baseline.get_save_fn
+
+
+def get_evaluate_fn(data_config, **kwargs):
+    if kwargs.get('finetune_kw') is not None:
+        return _baseline.get_evaluate_fn(data_config, **kwargs)
+    return evaluate_hybrid
+
+
+def _ak8_mask(inputs, observers, data_config, dev):
+    """Identify physical R=0.8 even when observers are omitted during validation."""
+    if 'fj_jetR' in observers:
+        radius = observers['fj_jetR'].to(dev).reshape(-1)
+    else:
+        column = data_config.input_dicts['jet_features'].index('fj_jetR')
+        radius = inputs[data_config.input_names.index('jet_features')][:, column].reshape(-1)
+        params = data_config.preprocess_params['fj_jetR']
+        if params['center'] is not None:
+            radius = radius / params['scale'] + params['center']
+    return torch.isclose(radius, radius.new_tensor(0.8), rtol=0, atol=1e-5)
+
+
+def evaluate_hybrid(model, test_loader, dev, epoch, for_training=True, loss_func=None,
+                    steps_per_epoch=None, tb_helper=None, **kwargs):
+    """Reduce validation statistics across ranks; keep baseline inference/export."""
+    if not for_training:
+        return _baseline.evaluate_hybrid(
+            model, test_loader, dev, epoch, for_training=False, loss_func=loss_func,
+            steps_per_epoch=steps_per_epoch, tb_helper=tb_helper, **kwargs)
+    if loss_func is None:
+        raise ValueError('VR validation requires the hybrid loss')
+    model.eval()
+    distributed = dist.is_available() and dist.is_initialized()
+    rank = dist.get_rank() if distributed else 0
+    wrapped = isinstance(model, (nn.DataParallel, nn.parallel.DistributedDataParallel))
+    raw_model = model.module if wrapped else model
+    # Evaluation needs no gradient synchronization. Avoid DDP buffer broadcasts so
+    # ranks with unequal numbers of validation batches can all reach the reduction.
+    eval_model = raw_model if isinstance(model, nn.parallel.DistributedDataParallel) else model
+    config = test_loader.dataset.config
+    n_cls = raw_model.num_cls_nodes
+    n_reg = len(config.label_names) - 1
+    legacy_classes = min(374, n_cls)
+    loss_names = ['total', 'cls', 'reg', 'reg_split', 'reg_unifd'] + [f'reg_{i}' for i in range(n_reg)]
+    # Counts, loss sums/presence, global class counts and AK8 class counts/correct.
+    loss_start = 7
+    presence_start = loss_start + len(loss_names)
+    class_start = presence_start + len(loss_names)
+    ak8_class_start = class_start + n_cls
+    ak8_correct_start = ak8_class_start + n_cls
+    totals = torch.zeros(ak8_correct_start + n_cls, dtype=torch.float64, device=dev)
+    started = time.monotonic()
+    num_batches = 0
+    with torch.no_grad(), tqdm.tqdm(test_loader, disable=rank != 0, desc='Validation') as progress:
+        for X, y, Z in progress:
+            inputs = [X[name].to(dev) for name in config.input_names]
+            truth = y['truth_label'].long().to(dev)
+            size = truth.shape[0]
+            if size == 0:
+                continue
+            target_reg = torch.stack([y[name].float().to(dev) for name in config.label_names[1:]], dim=1) if n_reg else None
+            output = eval_model(*inputs)
+            logits, predictions_reg = output[:, :n_cls].float(), output[:, n_cls:].float()
+            loss, monitor = loss_func(logits, predictions_reg, truth, target_reg)
+            correct = logits.argmax(dim=1) == truth
+            ak8 = _ak8_mask(inputs, Z, config, dev)
+            legacy = ak8 & (truth < legacy_classes)
+            legacy_correct = (logits[:, :legacy_classes].argmax(dim=1) == truth) & legacy
+            totals[0] += size
+            totals[1] += correct.sum()
+            totals[2] += ak8.sum()
+            totals[3] += (correct & ak8).sum()
+            totals[4] += legacy.sum()
+            totals[5] += legacy_correct.sum()
+            totals[6] += 1
+            values = dict(monitor, total=loss.item())
+            totals[loss_start:presence_start] += torch.tensor(
+                [float(values.get(name, 0)) * size for name in loss_names], dtype=torch.float64, device=dev)
+            totals[presence_start:class_start] += torch.tensor(
+                [int(name in values) for name in loss_names], dtype=torch.float64, device=dev)
+            totals[class_start:ak8_class_start] += torch.bincount(truth, minlength=n_cls)
+            totals[ak8_class_start:ak8_correct_start] += torch.bincount(truth[ak8], minlength=n_cls)
+            totals[ak8_correct_start:] += torch.bincount(truth[ak8 & correct], minlength=n_cls)
+            num_batches += 1
+            if rank == 0:
+                progress.set_postfix(Loss=f'{values["total"]:.5f}')
+                if tb_helper and tb_helper.custom_fn:
+                    tb_helper.custom_fn(model_output=output, model=eval_model, epoch=epoch,
+                                        i_batch=num_batches, mode='eval')
+            if steps_per_epoch is not None and num_batches >= steps_per_epoch:
+                break
+    elapsed = torch.tensor(time.monotonic() - started, dtype=torch.float64, device=dev)
+    if distributed:
+        # NCCL uses these CUDA tensors; CPU/Gloo tests exercise the same reductions.
+        dist.all_reduce(totals, op=dist.ReduceOp.SUM)
+        dist.all_reduce(elapsed, op=dist.ReduceOp.MAX)
+    reduced = totals.cpu().tolist()
+    count, hits, ak8_count, ak8_hits, legacy_count, legacy_hits, batches = reduced[:7]
+    if count == 0:
+        raise RuntimeError('No selected validation jets across all ranks')
+    losses = {name: reduced[loss_start + index] / count for index, name in enumerate(loss_names)
+              if reduced[presence_start + index] > 0}
+    ratio = lambda hits, count: hits / count if count else None
+    metrics = dict(epoch=epoch, count=int(count), correct=int(hits), accuracy=hits / count,
+                   losses=losses, batches=int(batches),
+                   ak8_count=int(ak8_count), ak8_correct=int(ak8_hits), ak8_accuracy=ratio(ak8_hits, ak8_count),
+                   ak8_legacy_count=int(legacy_count), ak8_legacy_correct=int(legacy_hits),
+                   ak8_legacy_accuracy=ratio(legacy_hits, legacy_count),
+                   class_counts=[int(x) for x in reduced[class_start:ak8_class_start]],
+                   ak8_class_counts=[int(x) for x in reduced[ak8_class_start:ak8_correct_start]],
+                   ak8_class_correct=[int(x) for x in reduced[ak8_correct_start:]])
+    # Every rank returns exactly the same loss to train.py's checkpoint selection.
+    raw_model.validation_metrics = metrics
+    if rank == 0:
+        show = lambda value: 'n/a' if value is None else f'{value:.5f}'
+        _logger.info('Validation (all ranks): entries=%d, AvgLoss=%.5f, AvgLossReg=%.5f, '
+                     'AvgLossTot=%.5f, AvgAcc=%.5f; AK8Acc(R=0.8)=%s (n=%d), '
+                     'AK8LegacyAcc(374 classes)=%s (n=%d)',
+                     int(count), losses['cls'], losses['reg'], losses['total'], metrics['accuracy'],
+                     show(metrics['ak8_accuracy']), int(ak8_count), show(metrics['ak8_legacy_accuracy']), int(legacy_count))
+        _logger.info('Validation global throughput: %.1f entries/s', count / max(elapsed.item(), 1e-9))
+        if tb_helper:
+            scalars = [('Loss/eval (epoch)', losses['cls'], epoch),
+                       ('LossReg/eval (epoch)', losses['reg'], epoch),
+                       ('LossTot/eval (epoch)', losses['total'], epoch),
+                       ('Acc/eval (epoch)', metrics['accuracy'], epoch),
+                       ('Entries/eval (epoch)', count, epoch),
+                       ('Entries/eval_ak8 (epoch)', ak8_count, epoch),
+                       ('Entries/eval_ak8_legacy (epoch)', legacy_count, epoch)]
+            if metrics['ak8_accuracy'] is not None:
+                scalars.append(('Acc/eval_ak8 (epoch)', metrics['ak8_accuracy'], epoch))
+            if metrics['ak8_legacy_accuracy'] is not None:
+                scalars.append(('Acc/eval_ak8_legacy (epoch)', metrics['ak8_legacy_accuracy'], epoch))
+            for name, tag in [('reg_split', 'LossRegSplit'), ('reg_unifd', 'LossRegUnifd')] + [
+                    (f'reg_{i}', f'LossReg{i}') for i in range(n_reg)]:
+                if name in losses:
+                    scalars.append((f'{tag}/eval (epoch)', losses[name], epoch))
+            tb_helper.write_scalars(scalars)
+            if tb_helper.custom_fn:
+                with torch.no_grad():
+                    tb_helper.custom_fn(model_output=output if num_batches else None, model=eval_model,
+                                        epoch=epoch, i_batch=-1, mode='eval')
+    return losses['total']
 
 
 class ParticleTransformerTaggerWithRadius(nn.Module):
