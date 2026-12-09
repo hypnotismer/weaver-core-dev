@@ -12,7 +12,7 @@ import sys
 
 WEAVER = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(WEAVER))
-from vr_parquet_data import DataConfig, WeightMaker
+from vr_parquet_data import DataConfig, WeightMaker, auto_config_path
 from utils.logger import _configLogger
 
 INPUTS = ('cpf_features', 'cpf_vectors', 'cpf_mask', 'npf_features', 'npf_vectors', 'npf_mask',
@@ -124,7 +124,7 @@ def main():
     parser.add_argument('--config', required=True, type=Path)
     parser.add_argument('--manifest', required=True, type=Path)
     parser.add_argument('--data-dir', required=True, type=Path)
-    parser.add_argument('--output', type=Path)
+    parser.add_argument('--output', type=Path, help='defaults to <config>.<source-md5>.auto.yaml')
     parser.add_argument('--log-file', type=Path, help='weight log path; defaults to next to the output YAML')
     parser.add_argument('--check-only', action='store_true')
     parser.add_argument('--remake-weights', action='store_true')
@@ -145,7 +145,7 @@ def main():
     if args.check_only:
         return
     if args.output is None:
-        parser.error('--output is required when fitting weights')
+        args.output = auto_config_path(args.config)
     provenance = dict(base_config_sha256=digest(args.config), manifest_sha256=digest(args.manifest),
                       cache_fingerprint=manifest['fingerprint'], train_selection=TRAIN_SELECTION)
     provenance['key'] = hashlib.sha256(json.dumps(provenance, sort_keys=True).encode()).hexdigest()

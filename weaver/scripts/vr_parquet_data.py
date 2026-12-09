@@ -1,11 +1,12 @@
 """VR-only Parquet adapters. Shared utils/ sources are imported without mutation."""
 import copy
 import math
+from pathlib import Path
 import numpy as np
 import awkward as ak
 from concurrent.futures import ThreadPoolExecutor
 
-from utils.data.config import DataConfig as BaseDataConfig
+from utils.data.config import DataConfig as BaseDataConfig, _md5
 from utils.data.fileio import _attach_source_entry_idx
 from utils.data.preprocess import (WeightMaker as BaseWeightMaker, _apply_selection,
                                    _build_new_variables, _clean_up)
@@ -13,6 +14,11 @@ from utils.data.tools import _concat, _get_variable_names
 from utils.dataset import (SimpleIterDataset as BaseDataset, _SimpleIter as BaseIter,
                            _finalize_inputs, _get_reweight_indices)
 from utils.logger import _logger, warn_once
+
+
+def auto_config_path(data_config_file):
+    # Match SimpleIterDataset's naming: the hash is of the source YAML bytes.
+    return Path(str(data_config_file).replace('.yaml', '.%s.auto.yaml' % _md5(data_config_file)))
 
 
 class DataConfig(BaseDataConfig):
@@ -278,7 +284,9 @@ class VRIter(BaseIter):
 
 class VRDataset(BaseDataset):
     def __init__(self,file_dict,data_config_file,for_training=True,**kwargs):
-        config = DataConfig.load(data_config_file)
+        data_config_file = str(data_config_file)
+        auto_file = auto_config_path(data_config_file)
+        config = DataConfig.load(auto_file if auto_file.exists() else data_config_file)
         if for_training and config.weight_name and config.reweight_hists is None:
             raise ValueError('Prepare VR MD weights with scripts/prepare_vr_training.py before training')
         if config._missing_standardization_info:

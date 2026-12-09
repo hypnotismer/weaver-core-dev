@@ -18,8 +18,7 @@ VR_DATA_DIR=${VR_DATA_DIR:-/publicfs/cms/user/kouzx/dnntuples/VRslim-v1-parquet}
 manifest=${VR_MANIFEST:-$weaver_dir/data_new/inclv10/vr_parquet_manifest.json}
 python_bin=${WEAVER_PYTHON:-/afs/ihep.ac.cn/users/k/kouzx/publicfs/miniconda3/envs/weaver/bin/python}
 output_root=${WEAVER_DATA_ROOT:-$weaver_dir}
-# Keep the fitted weight YAML/provenance in the project when redirecting training outputs.
-prepared="$weaver_dir/model/$PREFIX/data_config.yaml"
+# Prepared weights use Weaver's <source>.<md5>.auto.yaml next to the source config.
 export PYTHONDONTWRITEBYTECODE=1
 export OMP_NUM_THREADS=${OMP_NUM_THREADS:-2} OPENBLAS_NUM_THREADS=${OPENBLAS_NUM_THREADS:-1} MKL_NUM_THREADS=${MKL_NUM_THREADS:-2}
 export TENSORBOARD_DIR="$output_root/runs"
@@ -54,7 +53,7 @@ done
 args=(
     scripts/train_vr_parquet.py --run-mode train,val --train-mode hybrid
     --network-config networks/example_ParticleTransformer2024PlusTagger_unified2_VR.py
-    --data-config "$prepared" --file-fraction 1 --data-fraction 1 --seed 12345
+    --data-config "$config" --file-fraction 1 --data-fraction 1 --seed 12345
     --extra-selection-train 'event_split<8000' --extra-selection-val 'event_split>=8000'
     --data-train "${data[@]}" --data-val "${data[@]}"
     --model-prefix "$output_root/model/$PREFIX/net"
@@ -82,7 +81,7 @@ fi
 if [[ $GPUS == cpu ]]; then args+=(--gpus ''); else args+=(--gpus "$GPUS" --use-amp); fi
 args+=("$@")
 
-prep=(--config "$config" --manifest "$manifest" --data-dir "$VR_DATA_DIR" --output "$prepared"
+prep=(--config "$config" --manifest "$manifest" --data-dir "$VR_DATA_DIR"
       --log-file "$output_root/logs/$PREFIX/prepare_weights.log")
 if [[ ${VR_REMAKE_WEIGHTS:-0} == 1 ]]; then prep+=(--remake-weights); fi
 
