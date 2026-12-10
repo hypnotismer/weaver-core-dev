@@ -79,9 +79,10 @@ for arg in "$@"; do
     esac
 done
 if [[ ${VR_FULL_EPOCH:-0} != 1 ]]; then
-    # Match the original GloParT script: divide the global training sample count among ranks.
+    # Global epoch budgets: 15000*512 training and 1000*512 validation samples.
+    # Divide both budgets among ranks; steps are then samples_per_rank / batch_size.
     if [[ $train_steps == false ]]; then args+=(--samples-per-epoch "$(( ${VR_SAMPLES_PER_EPOCH:-7680000} / NGPUS ))"); fi
-    if [[ $val_steps == false ]]; then args+=(--samples-per-epoch-val "${VR_SAMPLES_PER_EPOCH_VAL:-1280000}"); fi
+    if [[ $val_steps == false ]]; then args+=(--samples-per-epoch-val "$(( ${VR_SAMPLES_PER_EPOCH_VAL:-512000} / NGPUS ))"); fi
 fi
 if [[ $RUN == run ]]; then
     args+=(--log-file "$output_root/logs/$PREFIX/train.log")
