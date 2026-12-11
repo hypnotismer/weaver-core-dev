@@ -50,12 +50,29 @@ samples=(
     t_xggg:BulkGravitonToHHTo6Glu_MX-600to6000_MH-15to250
     t_xggglowpt:BulkGravitonToHHTo6Glu_MX-Var_MH-15to650_LowPt
     t_xggghm:BulkGravitonToHHTo6Glu_MX-Var_MH-260to650
-    t_qcd:QCD_Pt_170toInf_ptBinned_TuneCP5_13TeV_pythia8
 )
 data=()
 for sample in "${samples[@]}"; do
     data+=("${sample%%:*}:$VR_DATA_DIR/${sample#*:}/*.parquet")
 done
+
+# VRslim-v1 SourceInputs maps input0..449 in blocks of 50 and input450..474
+# to the ten generator pT bins. Weaver combines globs with the same group name.
+qcd_dir="$VR_DATA_DIR/QCD_Pt_170toInf_ptBinned_TuneCP5_13TeV_pythia8"
+data+=(
+    "t_qcd170to300:$qcd_dir/*_input[0-9]_part*.parquet"
+    "t_qcd170to300:$qcd_dir/*_input[1-4][0-9]_part*.parquet"
+    "t_qcd300to470:$qcd_dir/*_input[5-9][0-9]_part*.parquet"
+    "t_qcd470to600:$qcd_dir/*_input1[0-4][0-9]_part*.parquet"
+    "t_qcd600to800:$qcd_dir/*_input1[5-9][0-9]_part*.parquet"
+    "t_qcd800to1000:$qcd_dir/*_input2[0-4][0-9]_part*.parquet"
+    "t_qcd1000to1400:$qcd_dir/*_input2[5-9][0-9]_part*.parquet"
+    "t_qcd1400to1800:$qcd_dir/*_input3[0-4][0-9]_part*.parquet"
+    "t_qcd1800to2400:$qcd_dir/*_input3[5-9][0-9]_part*.parquet"
+    "t_qcd2400to3200:$qcd_dir/*_input4[0-4][0-9]_part*.parquet"
+    "t_qcd3200toinf:$qcd_dir/*_input4[56][0-9]_part*.parquet"
+    "t_qcd3200toinf:$qcd_dir/*_input47[0-4]_part*.parquet"
+)
 
 # The two explicit lists both cover [0,1]. Split by physical-event hash below.
 args=(
