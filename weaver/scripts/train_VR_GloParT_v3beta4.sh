@@ -78,7 +78,7 @@ data+=(
 args=(
     scripts/train_vr_parquet.py --run-mode train,val --train-mode hybrid
     --network-config networks/example_ParticleTransformer2024PlusTagger_unified2_VR.py
-    --data-config "$config" --file-fraction 1 --data-fraction 1 --seed 12345
+    --data-config "$config"
     --extra-selection-train 'event_split<8000' --extra-selection-val 'event_split>=8000'
     --data-train "${data[@]}" --data-val "${data[@]}"
     --model-prefix "$output_root/model/$PREFIX/net"
