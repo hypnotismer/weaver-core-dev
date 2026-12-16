@@ -2,6 +2,8 @@
 
 import os
 import time
+from itertools import islice
+from types import SimpleNamespace
 
 import tqdm
 
@@ -15,8 +17,39 @@ from utils.logger import _logger
 _baseline = import_module(os.path.join(os.path.dirname(__file__),
                                      'example_ParticleTransformer2024PlusTagger_unified2.py'), 'GloParTBaseVR')
 get_loss = _baseline.get_loss
-get_train_fn = _baseline.get_train_fn
 get_save_fn = _baseline.get_save_fn
+
+
+def _progress(loader, steps, desc):
+    main = not (dist.is_available() and dist.is_initialized()) or dist.get_rank() == 0
+    fmt = '{desc}: {n_fmt}it/{total_fmt}it [{elapsed}, {rate_fmt}{postfix}]'
+    return tqdm.tqdm(loader, total=steps, desc=desc, disable=not main,
+                     bar_format=fmt if steps is not None else None)
+
+
+def get_train_fn(data_config, **kwargs):
+    if kwargs.get('finetune_kw') is not None:
+        return _baseline.get_train_fn(data_config, **kwargs)
+    return train_hybrid
+
+
+def train_hybrid(model, loss_func, opt, scheduler, train_loader, dev, epoch,
+                 steps_per_epoch=None, grad_scaler=None, train_loss=None, tb_helper=None):
+    # The shared loop breaks before tqdm counts the last batch. Bound its iterator
+    # instead so it finishes at N/N without fetching an extra batch.
+    def training_progress(loader):
+        batches = islice(loader, steps_per_epoch) if steps_per_epoch is not None else loader
+        return _progress(batches, steps_per_epoch, 'Training')
+
+    # GloParTBaseVR is a private module instance. Leave the global tqdm untouched.
+    original = _baseline.tqdm
+    _baseline.tqdm = SimpleNamespace(tqdm=training_progress)
+    try:
+        return _baseline.train_hybrid(
+            model, loss_func, opt, scheduler, train_loader, dev, epoch,
+            grad_scaler=grad_scaler, train_loss=train_loss, tb_helper=tb_helper)
+    finally:
+        _baseline.tqdm = original
 
 
 def get_evaluate_fn(data_config, **kwargs):
@@ -69,8 +102,8 @@ def evaluate_hybrid(model, test_loader, dev, epoch, for_training=True, loss_func
     totals = torch.zeros(ak8_correct_start + n_cls, dtype=torch.float64, device=dev)
     started = time.monotonic()
     num_batches = 0
-    with torch.no_grad(), tqdm.tqdm(test_loader, disable=rank != 0, desc='Validation') as progress:
-        for X, y, Z in progress:
+    with torch.no_grad(), _progress(None, steps_per_epoch, 'Validation') as progress:
+        for X, y, Z in test_loader:
             inputs = [X[name].to(dev) for name in config.input_names]
             truth = y['truth_label'].long().to(dev)
             size = truth.shape[0]
@@ -101,7 +134,8 @@ def evaluate_hybrid(model, test_loader, dev, epoch, for_training=True, loss_func
             totals[ak8_correct_start:] += torch.bincount(truth[ak8 & correct], minlength=n_cls)
             num_batches += 1
             if rank == 0:
-                progress.set_postfix(Loss=f'{values["total"]:.5f}')
+                progress.set_postfix(Loss=f'{values["total"]:.5f}', refresh=False)
+                progress.update()
                 if tb_helper and tb_helper.custom_fn:
                     tb_helper.custom_fn(model_output=output, model=eval_model, epoch=epoch,
                                         i_batch=num_batches, mode='eval')
