@@ -117,8 +117,9 @@ def evaluate_hybrid(model, test_loader, dev, epoch, for_training=True, loss_func
             ak8 = _ak8_mask(inputs, Z, config, dev)
             legacy = ak8 & (truth < legacy_classes)
             legacy_correct = (logits[:, :legacy_classes].argmax(dim=1) == truth) & legacy
+            batch_correct = correct.sum()
             totals[0] += size
-            totals[1] += correct.sum()
+            totals[1] += batch_correct
             totals[2] += ak8.sum()
             totals[3] += (correct & ak8).sum()
             totals[4] += legacy.sum()
@@ -134,7 +135,17 @@ def evaluate_hybrid(model, test_loader, dev, epoch, for_training=True, loss_func
             totals[ak8_correct_start:] += torch.bincount(truth[ak8 & correct], minlength=n_cls)
             num_batches += 1
             if rank == 0:
-                progress.set_postfix(Loss=f'{values["total"]:.5f}', refresh=False)
+                # Live averages use rank 0's samples. Reduce across ranks only after validation.
+                seen, hits, loss_sum, batch_hits = torch.stack((
+                    totals[0], totals[1], totals[loss_start], batch_correct)).tolist()
+                progress.set_postfix({
+                    'Loss': f'{values["cls"]:.5f}',
+                    'LossReg': f'{values["reg"]:.5f}',
+                    'LossTot': f'{values["total"]:.5f}',
+                    'AvgLoss': f'{loss_sum / seen:.5f}',
+                    'Acc': f'{batch_hits / size:.5f}',
+                    'AvgAcc': f'{hits / seen:.5f}',
+                }, refresh=False)
                 progress.update()
                 if tb_helper and tb_helper.custom_fn:
                     tb_helper.custom_fn(model_output=output, model=eval_model, epoch=epoch,
