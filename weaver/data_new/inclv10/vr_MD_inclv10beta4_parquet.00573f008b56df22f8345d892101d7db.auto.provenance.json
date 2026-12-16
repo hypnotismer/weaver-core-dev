@@ -1,0 +1,8 @@
+{
+  "base_config_sha256": "f21f4bb407bd2f546464db59c2bf7c1b543a697be9fc4a0e42a9a46c274e79db",
+  "manifest_sha256": "a5f289f6bded0476e415155c1b3dfeaafe223d4660c653e2e00ac6a24ca535db",
+  "cache_fingerprint": "833b72a159b8705976315304543d91d81541cd4b5264db58858263597473bc21",
+  "train_selection": "event_split<8000",
+  "key": "51ebfd75bedb50c0525212d21715bbbfdfab72fe8f788c56bfc2401b20a5d2fe",
+  "prepared_sha256": "15949ab766a4d01bb357f553b609cac78a06cf6caa4676cb771a34fef586affc"
+}

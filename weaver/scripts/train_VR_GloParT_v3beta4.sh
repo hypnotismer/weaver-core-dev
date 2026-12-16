@@ -50,6 +50,17 @@ samples=(
     t_xggg:BulkGravitonToHHTo6Glu_MX-600to6000_MH-15to250
     t_xggglowpt:BulkGravitonToHHTo6Glu_MX-Var_MH-15to650_LowPt
     t_xggghm:BulkGravitonToHHTo6Glu_MX-Var_MH-260to650
+    t_ttbar:Spin0ToTT_VariableMass_WhadOrlep_MX-600to6000_MH-15to250
+    t_ttbarlowpt:Spin0ToTT_VariableMass_WhadOrlep_MX-Var_MH-15to6250_LowPt
+    t_ttbarhm:Spin0ToTT_VariableMass_WhadOrlep_MX-Var_MH-260to650
+    t_hpm2p:DiH1OrHpm_2HDM_HpmToBC_HpmToCS_H1ToBS_HT-600to6000_MH-15to250
+    t_hpm2plowpt:DiH1OrHpm_HpmToCSorBC_H1ToBS_MX-Var_MH-15to250_LowPt
+    t_hpm2phm:DiH1OrHpm_2HDM_HpmToBC_HpmToCS_H1ToBS_HT-Var_MH-260to650
+    t_haa:BulkGravitonToHHTo4A_MX-600to6000_MH-15to250
+    t_haalowpt:BulkGravitonToHHTo4A_MX-Var_MH-15to250_LowPt
+    t_haahm:BulkGravitonToHHTo4A_MX-Var_MH-260to650
+    t_haa4p:H3ToHHToWHorZH_HToAA_MX-600to6000_MH-15to250
+    t_haa4phm:H3ToHHToWHorZH_HToAA_MX-Var_MH-260to650
 )
 data=()
 for sample in "${samples[@]}"; do
