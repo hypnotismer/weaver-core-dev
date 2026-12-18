@@ -1,4 +1,7 @@
-"""GloParT with a continuous jet-radius input and the original hybrid loss."""
+"""GloParT with jet radius in particle embeddings, pair features and the FC head.
+
+Use `-o use_radius_embedding False` for checkpoints trained with R only in the FC head.
+"""
 
 import os
 import time
@@ -58,6 +61,12 @@ def get_evaluate_fn(data_config, **kwargs):
     return evaluate_hybrid
 
 
+def _physical_radius(radius, params):
+    if params['center'] is None:
+        return radius
+    return radius / params['scale'] + params['center']
+
+
 def _ak8_mask(inputs, observers, data_config, dev):
     """Identify physical R=0.8 even when observers are omitted during validation."""
     if 'fj_jetR' in observers:
@@ -65,9 +74,7 @@ def _ak8_mask(inputs, observers, data_config, dev):
     else:
         column = data_config.input_dicts['jet_features'].index('fj_jetR')
         radius = inputs[data_config.input_names.index('jet_features')][:, column].reshape(-1)
-        params = data_config.preprocess_params['fj_jetR']
-        if params['center'] is not None:
-            radius = radius / params['scale'] + params['center']
+        radius = _physical_radius(radius, data_config.preprocess_params['fj_jetR'])
     return torch.isclose(radius, radius.new_tensor(0.8), rtol=0, atol=1e-5)
 
 
@@ -207,9 +214,10 @@ def evaluate_hybrid(model, test_loader, dev, epoch, for_training=True, loss_func
 
 
 class ParticleTransformerTaggerWithRadius(nn.Module):
-    def __init__(self, main, fc_params, num_nodes, num_cls_nodes, eval_kw):
+    def __init__(self, main, fc_params, num_nodes, num_cls_nodes, eval_kw, radius_params=None):
         super().__init__()
         self.main = main
+        self.radius_params = radius_params
         self.num_nodes = num_nodes
         self.num_cls_nodes = num_cls_nodes
         self.eval_kw = eval_kw
@@ -228,8 +236,19 @@ class ParticleTransformerTaggerWithRadius(nn.Module):
     def forward(self, *args):
         if len(args) != 10:
             raise ValueError('VR GloParT expects nine particle inputs followed by jet_features (R)')
-        embedding = self.main(*args[:9])
         radius = args[9].flatten(start_dim=1)
+        if self.radius_params is None:
+            embedding = self.main(*args[:9])
+        else:
+            # Add the standardized R before trimming so the new channel follows
+            # the same particle permutation and padding mask as every other feature.
+            particles = list(args[:9])
+            for i in (0, 3, 6):
+                masked_radius = radius.unsqueeze(-1) * particles[i + 2]
+                particles[i] = torch.cat((particles[i], masked_radius), dim=1)
+            # AK8 has standardized R=0. Only the physical radius is a divisor.
+            jet_radius = _physical_radius(radius, self.radius_params).clamp_min(1e-6)
+            embedding = self.main(*particles, jet_radius=jet_radius)
         with torch.autocast('cuda', enabled=self.main.use_amp):
             output = self.fc(torch.cat([embedding, radius], dim=1))
             if self.for_inference:
@@ -241,7 +260,7 @@ class ParticleTransformerTaggerWithRadius(nn.Module):
 def get_model(data_config, **kwargs):
     names = ('cpf_features', 'cpf_vectors', 'cpf_mask', 'npf_features', 'npf_vectors', 'npf_mask',
              'sv_features', 'sv_vectors', 'sv_mask', 'jet_features')
-    if tuple(data_config.input_names) != names or len(data_config.input_dicts['jet_features']) != 1:
+    if tuple(data_config.input_names) != names or tuple(data_config.input_dicts['jet_features']) != ('fj_jetR',):
         raise ValueError('VR YAML must contain the nine particle groups followed by one R feature')
     if kwargs.get('finetune_kw') is not None:
         raise ValueError('Use the VR hybrid training entrypoint without finetune_kw')
@@ -256,9 +275,14 @@ def get_model(data_config, **kwargs):
         raise ValueError('Output dimensions disagree with the YAML classes/regression layout')
     fc_params = kwargs.pop('fc_params', [(2048, 0.1)])
     eval_kw = dict(kwargs.get('eval_kw') or {})
+    radius_params = None
+    if kwargs.pop('use_radius_embedding', True):
+        radius_params = data_config.preprocess_params['fj_jetR']
+        kwargs['input_dims'] = tuple(len(data_config.input_dicts[k]) + 1 for k in names[:9:3])
+        kwargs['use_pair_radius'] = True
     main, _ = _baseline.get_model(data_config, num_nodes=num_nodes, num_cls_nodes=num_cls,
                                  fc_params=None, **kwargs)
-    model = ParticleTransformerTaggerWithRadius(main, fc_params, num_nodes, num_cls, eval_kw)
+    model = ParticleTransformerTaggerWithRadius(main, fc_params, num_nodes, num_cls, eval_kw, radius_params)
     _logger.info('VR GloParT: %d classification and %d regression outputs', num_cls, n_reg)
     info = {
         'input_names': list(names),

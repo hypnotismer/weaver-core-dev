@@ -99,7 +99,7 @@ def to_cos_sin_angles(xi, xj, normed_inputs=False, eps=1e-8):
     return cos, sin
 
 
-def pairwise_lv_fts_pp(xi, xj, xsum, num_outputs=4, eps=1e-8, for_onnx=False):
+def pairwise_lv_fts_pp(xi, xj, xsum, num_outputs=4, eps=1e-8, for_onnx=False, jet_radius=None):
     pti, rapi, phii = to_ptrapphim(xi, False, eps=None, for_onnx=for_onnx).split((1, 1, 1), dim=1)
     ptj, rapj, phij = to_ptrapphim(xj, False, eps=None, for_onnx=for_onnx).split((1, 1, 1), dim=1)
 
@@ -135,10 +135,12 @@ def pairwise_lv_fts_pp(xi, xj, xsum, num_outputs=4, eps=1e-8, for_onnx=False):
         outputs += [deltarap, deltaphi]
 
     assert (len(outputs) == num_outputs)
+    if jet_radius is not None:
+        outputs.append(delta / jet_radius)
     return torch.cat(outputs, dim=1)
 
 
-def pairwise_lv_fts_pp_norm(xi, xj, xsum, num_outputs=6, eps=1e-8, for_onnx=False):
+def pairwise_lv_fts_pp_norm(xi, xj, xsum, num_outputs=6, eps=1e-8, for_onnx=False, jet_radius=None):
     assert num_outputs == 6
     pti, rapi, phii = to_ptrapphim(xi, False, eps=None, for_onnx=for_onnx).split((1, 1, 1), dim=1)
     ptj, rapj, phij = to_ptrapphim(xj, False, eps=None, for_onnx=for_onnx).split((1, 1, 1), dim=1)
@@ -178,7 +180,8 @@ def pairwise_lv_fts_pp_norm(xi, xj, xsum, num_outputs=6, eps=1e-8, for_onnx=Fals
         outputs += [deltarap, deltaphi]
 
     assert (len(outputs) == num_outputs)
-
+    if jet_radius is not None:
+        outputs.append(delta / jet_radius)
     return torch.cat(outputs, dim=1)
 
 
@@ -309,10 +312,15 @@ class PairEmbed(nn.Module):
             pairwise_lv_type='pp', use_pair_norm=False,
             remove_self_pair=False, use_pre_activation_pair=True,
             normalize_input=True, activation='gelu', eps=1e-8,
-            for_onnx=False, sparse_eval=None):
+            for_onnx=False, sparse_eval=None, use_pair_radius=False):
         super().__init__()
 
-        self.pairwise_lv_dim = pairwise_lv_dim
+        if use_pair_radius and (pairwise_lv_type != 'pp' or pairwise_lv_dim < 3):
+            raise ValueError('DeltaR / R requires pp pair features with an angular distance')
+        self.use_pair_radius = use_pair_radius
+        # The extra channel is symmetric. Keep the original pp feature count
+        # for the kinematics and the triangular/sparse pair selection below.
+        self.pairwise_lv_dim = pairwise_lv_dim + int(use_pair_radius)
         self.pairwise_input_dim = pairwise_input_dim
         self.use_pair_norm = use_pair_norm
         self.remove_self_pair = remove_self_pair
@@ -333,7 +341,7 @@ class PairEmbed(nn.Module):
             raise RuntimeError('Invalid value for `pairwise_lv_type`: ' + pairwise_lv_type)
 
         if pairwise_lv_dim > 0:
-            input_dim = pairwise_lv_dim
+            input_dim = self.pairwise_lv_dim
             module_list = [nn.BatchNorm1d(input_dim)] if normalize_input else []
             for dim in dims:
                 module_list.extend([
@@ -360,7 +368,16 @@ class PairEmbed(nn.Module):
                 module_list = module_list[:-1]
             self.fts_embed = nn.Sequential(*module_list)
 
-    def _forward_dense(self, x, uu=None, mask=None):
+    def _lv_features(self, xi, xj, xsum, jet_radius):
+        if not self.use_pair_radius:
+            return self.pairwise_lv_fts(xi, xj, xsum)
+        if jet_radius is None:
+            raise ValueError('Missing physical jet radius for pair embedding')
+        # Broadcast (N, 1) over either a triangle or the full pair matrix.
+        radius = jet_radius.unsqueeze(-1) if xi.ndim == 3 else jet_radius[:, :, None, None]
+        return self.pairwise_lv_fts(xi, xj, xsum, jet_radius=radius)
+
+    def _forward_dense(self, x, uu=None, mask=None, jet_radius=None):
         # x: (batch, v_dim, seq_len)
         # uu: (batch, v_dim, seq_len, seq_len)
         assert (x is not None or uu is not None)
@@ -377,14 +394,14 @@ class PairEmbed(nn.Module):
                     x = x.unsqueeze(-1).repeat(1, 1, 1, seq_len)
                     xi = x[:, :, i, j]  # (batch, dim, seq_len*(seq_len+1)/2)
                     xj = x[:, :, j, i]
-                    x = self.pairwise_lv_fts(xi, xj, xsum)
+                    x = self._lv_features(xi, xj, xsum, jet_radius)
                 if uu is not None:
                     # (batch, dim, seq_len*(seq_len+1)/2)
                     uu = uu[:, :, i, j]
             else:
                 if x is not None:
                     xsum = (x * mask).sum(dim=-1, keepdims=True).unsqueeze(-1) if self.use_pair_norm else None
-                    x = self.pairwise_lv_fts(x.unsqueeze(-1), x.unsqueeze(-2), xsum)
+                    x = self._lv_features(x.unsqueeze(-1), x.unsqueeze(-2), xsum, jet_radius)
                     if self.remove_self_pair:
                         i = torch.arange(0, seq_len, device=x.device)
                         x[:, :, i, i] = 0
@@ -407,7 +424,7 @@ class PairEmbed(nn.Module):
             y = elements.view(-1, self.out_dim, seq_len, seq_len)
         return y
 
-    def _forward_sparse(self, x, uu=None, mask=None):
+    def _forward_sparse(self, x, uu=None, mask=None, jet_radius=None):
         # x: (batch, v_dim, seq_len)
         # uu: (batch, v_dim, seq_len, seq_len)
         assert (x is not None or uu is not None)
@@ -427,7 +444,7 @@ class PairEmbed(nn.Module):
 
             if x is not None:
                 xsum = (x * mask).sum(dim=-1, keepdims=True).unsqueeze(-1) if self.use_pair_norm else None
-                x = self.pairwise_lv_fts(x.unsqueeze(-1), x.unsqueeze(-2), xsum)
+                x = self._lv_features(x.unsqueeze(-1), x.unsqueeze(-2), xsum, jet_radius)
                 x = x.permute(0, 2, 3, 1)[i0, i2, i3, :]  # (num_elements, pairwise_lv_dim)
                 x = x.T.unsqueeze(0).contiguous()  # (1, pairwise_lv_dim, num_elements)
             if uu is not None:
@@ -449,11 +466,11 @@ class PairEmbed(nn.Module):
         y = y.permute(0, 3, 1, 2).contiguous()
         return y
 
-    def forward(self, x, uu=None, mask=None):
+    def forward(self, x, uu=None, mask=None, jet_radius=None):
         if self.sparse_eval:
-            return self._forward_sparse(x, uu=uu, mask=mask)
+            return self._forward_sparse(x, uu=uu, mask=mask, jet_radius=jet_radius)
         else:
-            return self._forward_dense(x, uu=uu, mask=mask)
+            return self._forward_dense(x, uu=uu, mask=mask, jet_radius=jet_radius)
 
 
 def _canonical_mask(
@@ -763,6 +780,7 @@ class ParticleTransformer(nn.Module):
                  use_amp=False,
                  export_params=None,
                  return_embed=False,
+                 use_pair_radius=False,
                  **kwargs) -> None:
         super().__init__(**kwargs)
 
@@ -803,6 +821,7 @@ class ParticleTransformer(nn.Module):
         self.pair_embed = PairEmbed(
             pair_input_dim, pair_extra_dim, (*pair_embed_dims, cfg_block['num_heads']),
             pairwise_lv_type=pair_input_type, use_pair_norm=use_pair_norm,
+            use_pair_radius=use_pair_radius,
             remove_self_pair=remove_self_pair, use_pre_activation_pair=use_pre_activation_pair,
             for_onnx=for_inference) if pair_embed_dims is not None and pair_input_dim + pair_extra_dim > 0 else None
         self.blocks = nn.ModuleList([Block(**cfg_block) for _ in range(num_layers)])
@@ -853,7 +872,7 @@ class ParticleTransformer(nn.Module):
     def no_weight_decay(self):
         return {'cls_token', }
 
-    def _forward_encoder(self, x, v=None, mask=None, uu=None, uu_idx=None):
+    def _forward_encoder(self, x, v=None, mask=None, uu=None, uu_idx=None, jet_radius=None):
         with torch.no_grad():
             if not self.for_inference:
                 if uu_idx is not None:
@@ -866,7 +885,7 @@ class ParticleTransformer(nn.Module):
             x = self.embed(x).masked_fill(~mask.transpose(1, 2), 0)  # (batch_size, seq_len, num_fts)
             attn_mask = None
             if (v is not None or uu is not None) and self.pair_embed is not None:
-                attn_mask = self.pair_embed(v, uu=uu, mask=mask)  # (batch_size, num_heads, seq_len, seq_len)
+                attn_mask = self.pair_embed(v, uu=uu, mask=mask, jet_radius=jet_radius)
 
             # transform
             for block in self.blocks:
@@ -896,14 +915,14 @@ class ParticleTransformer(nn.Module):
             x_cls = self.norm(cls_tokens)  # (batch, embed_dim)
         return x_cls
 
-    def forward(self, x, v=None, mask=None, uu=None, uu_idx=None):
+    def forward(self, x, v=None, mask=None, uu=None, uu_idx=None, jet_radius=None):
         # x: (batch_size, num_fts, seq_len)
         # v: (batch_size, 4, seq_len) [px,py,pz,energy]
         # mask: (batch_size, 1, seq_len) -- real particle = 1, padded = 0
         # for pytorch: uu (batch_size, C', num_pairs), uu_idx (batch_size, 2, num_pairs)
         # for onnx: uu (batch_size, C', seq_len, seq_len), uu_idx=None
 
-        x, padding_mask = self._forward_encoder(x, v=v, mask=mask, uu=uu, uu_idx=uu_idx)
+        x, padding_mask = self._forward_encoder(x, v=v, mask=mask, uu=uu, uu_idx=uu_idx, jet_radius=jet_radius)
 
         if self.cls_blocks is None and self.fc is None:
             # x: (batch, seq_len, embed_dim)
@@ -1063,6 +1082,7 @@ class ParticleTransformerTagger_ncoll(nn.Module):
                  export_params=None,
                  return_embed=False,
                  adapt_stage2_model=False,
+                 use_pair_radius=False,
                  **kwargs) -> None:
         super().__init__(**kwargs)
 
@@ -1087,6 +1107,7 @@ class ParticleTransformerTagger_ncoll(nn.Module):
                                         pair_input_dim=pair_input_dim,
                                         pair_extra_dim=pair_extra_dim,
                                         use_pair_norm=use_pair_norm,
+                                        use_pair_radius=use_pair_radius,
                                         remove_self_pair=remove_self_pair,
                                         use_pre_activation_pair=use_pre_activation_pair,
                                         embed_dims=[],
@@ -1128,7 +1149,7 @@ class ParticleTransformerTagger_ncoll(nn.Module):
                                       missing_keys, unexpected_keys, error_msgs)
 
     # def forward(self, cpf_x, cpf_v=None, cpf_mask=None, npf_x=None, npf_v=None, npf_mask=None, sv_x=None, sv_v=None, sv_mask=None):
-    def forward(self, *args):
+    def forward(self, *args, jet_radius=None):
         # x: (N, C, P)
         # v: (N, 4, P) [px,py,pz,energy]
         # mask: (N, 1, P) -- real particle = 1, padded = 0
@@ -1153,7 +1174,7 @@ class ParticleTransformerTagger_ncoll(nn.Module):
                 x = [self.input_embed(x[i]) for i in range(self.num_colls)]
             x = torch.cat(x, dim=1)
 
-            return self.part(x, v, mask)
+            return self.part(x, v, mask, jet_radius=jet_radius)
 
 
 class ParticleTransformerTaggerWithExtraPairFeatures(nn.Module):
