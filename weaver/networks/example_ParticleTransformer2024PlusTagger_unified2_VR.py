@@ -1,8 +1,10 @@
 """GloParT with jet radius in particle embeddings, pair features and the FC head.
 
 Use `-o use_radius_embedding False` for checkpoints trained with R only in the FC head.
+Set reg_kw['max_abs_mass_factor'] to None to reproduce the unmasked hybrid loss.
 """
 
+import math
 import os
 import time
 from itertools import islice
@@ -19,8 +21,43 @@ from utils.logger import _logger
 
 _baseline = import_module(os.path.join(os.path.dirname(__file__),
                                      'example_ParticleTransformer2024PlusTagger_unified2.py'), 'GloParTBaseVR')
-get_loss = _baseline.get_loss
 get_save_fn = _baseline.get_save_fn
+
+
+class MaskedMassLoss(nn.Module):
+    """Keep classification on every jet and mask both mass ratios together."""
+
+    def __init__(self, hybrid, limit):
+        super().__init__()
+        self.hybrid = hybrid
+        self.limit = float(limit)
+        if not math.isfinite(self.limit) or self.limit <= 0:
+            raise ValueError('max_abs_mass_factor must be finite and positive, or None')
+
+    def forward(self, input_cls, input_reg, target_cls, target_reg):
+        # Both ratios share fj_mass. A failed comparison also rejects NaN and +/-inf.
+        bad = ~(target_reg.abs() <= self.limit).all(dim=1, keepdim=True)
+        masked = bad.sum()
+        # Zero both sides before log-cosh, including the class residuals. This
+        # preserves the original batch denominator and DDP graph even if all
+        # jets on a rank are masked. Never evaluate log-cosh on invalid labels.
+        loss, monitor = self.hybrid(input_cls, input_reg.masked_fill(bad, 0),
+                                    target_cls, target_reg.masked_fill(bad, 0))
+        monitor['reg_masked'] = masked
+        return loss, monitor
+
+
+def get_loss(data_config, **kwargs):
+    loss = _baseline.get_loss(data_config, **kwargs)
+    if not isinstance(loss, (_baseline.ComposedHybridLoss, _baseline.HybridLoss)):
+        return loss
+    if tuple(data_config.label_names[1:]) != ('target_res_mass_factor', 'target_parts_mass_factor'):
+        return loss
+    limit = kwargs.get('reg_kw', {}).get('max_abs_mass_factor', 1.e4)
+    if limit is None:
+        return loss
+    _logger.info('VR mass regression requires both target magnitudes <= %g', limit)
+    return MaskedMassLoss(loss, limit)
 
 
 def _progress(loader, steps, desc):
@@ -44,15 +81,32 @@ def train_hybrid(model, loss_func, opt, scheduler, train_loader, dev, epoch,
         batches = islice(loader, steps_per_epoch) if steps_per_epoch is not None else loader
         return _progress(batches, steps_per_epoch, 'Training')
 
+    masked = torch.zeros((), device=dev, dtype=torch.long)
+    seen = 0
+
+    def training_loss(logits, predictions, truth, targets):
+        nonlocal seen
+        loss, monitor = loss_func(logits, predictions, truth, targets)
+        seen += truth.shape[0]
+        if 'reg_masked' in monitor:
+            masked.add_(monitor['reg_masked'])
+        return loss, monitor
+
     # GloParTBaseVR is a private module instance. Leave the global tqdm untouched.
     original = _baseline.tqdm
     _baseline.tqdm = SimpleNamespace(tqdm=training_progress)
     try:
-        return _baseline.train_hybrid(
-            model, loss_func, opt, scheduler, train_loader, dev, epoch,
+        result = _baseline.train_hybrid(
+            model, training_loss, opt, scheduler, train_loader, dev, epoch,
             grad_scaler=grad_scaler, train_loss=train_loss, tb_helper=tb_helper)
     finally:
         _baseline.tqdm = original
+    if isinstance(loss_func, MaskedMassLoss):
+        count = masked.item()
+        _logger.info('Train jets excluded from regression (local rank): %d/%d', count, seen)
+        if tb_helper:
+            tb_helper.write_scalars([('RegMasked/train (epoch)', count, epoch)])
+    return result
 
 
 def get_evaluate_fn(data_config, **kwargs):
@@ -101,7 +155,7 @@ def evaluate_hybrid(model, test_loader, dev, epoch, for_training=True, loss_func
     legacy_classes = min(374, n_cls)
     loss_names = ['total', 'cls', 'reg', 'reg_split', 'reg_unifd'] + [f'reg_{i}' for i in range(n_reg)]
     # Counts, loss sums/presence, global class counts and AK8 class counts/correct.
-    loss_start = 7
+    loss_start = 8
     presence_start = loss_start + len(loss_names)
     class_start = presence_start + len(loss_names)
     ak8_class_start = class_start + n_cls
@@ -132,6 +186,7 @@ def evaluate_hybrid(model, test_loader, dev, epoch, for_training=True, loss_func
             totals[4] += legacy.sum()
             totals[5] += legacy_correct.sum()
             totals[6] += 1
+            totals[7] += monitor.get('reg_masked', 0)
             values = dict(monitor, total=loss.item())
             totals[loss_start:presence_start] += torch.tensor(
                 [float(values.get(name, 0)) * size for name in loss_names], dtype=torch.float64, device=dev)
@@ -165,14 +220,14 @@ def evaluate_hybrid(model, test_loader, dev, epoch, for_training=True, loss_func
         dist.all_reduce(totals, op=dist.ReduceOp.SUM)
         dist.all_reduce(elapsed, op=dist.ReduceOp.MAX)
     reduced = totals.cpu().tolist()
-    count, hits, ak8_count, ak8_hits, legacy_count, legacy_hits, batches = reduced[:7]
+    count, hits, ak8_count, ak8_hits, legacy_count, legacy_hits, batches, masked = reduced[:8]
     if count == 0:
         raise RuntimeError('No selected validation jets across all ranks')
     losses = {name: reduced[loss_start + index] / count for index, name in enumerate(loss_names)
               if reduced[presence_start + index] > 0}
     ratio = lambda hits, count: hits / count if count else None
     metrics = dict(epoch=epoch, count=int(count), correct=int(hits), accuracy=hits / count,
-                   losses=losses, batches=int(batches),
+                   losses=losses, batches=int(batches), reg_masked=int(masked),
                    ak8_count=int(ak8_count), ak8_correct=int(ak8_hits), ak8_accuracy=ratio(ak8_hits, ak8_count),
                    ak8_legacy_count=int(legacy_count), ak8_legacy_correct=int(legacy_hits),
                    ak8_legacy_accuracy=ratio(legacy_hits, legacy_count),
@@ -189,12 +244,14 @@ def evaluate_hybrid(model, test_loader, dev, epoch, for_training=True, loss_func
                      int(count), losses['cls'], losses['reg'], losses['total'], metrics['accuracy'],
                      show(metrics['ak8_accuracy']), int(ak8_count), show(metrics['ak8_legacy_accuracy']), int(legacy_count))
         _logger.info('Validation global throughput: %.1f entries/s', count / max(elapsed.item(), 1e-9))
+        _logger.info('Validation jets excluded from regression (all ranks): %d/%d', int(masked), int(count))
         if tb_helper:
             scalars = [('Loss/eval (epoch)', losses['cls'], epoch),
                        ('LossReg/eval (epoch)', losses['reg'], epoch),
                        ('LossTot/eval (epoch)', losses['total'], epoch),
                        ('Acc/eval (epoch)', metrics['accuracy'], epoch),
                        ('Entries/eval (epoch)', count, epoch),
+                       ('RegMasked/eval (epoch)', masked, epoch),
                        ('Entries/eval_ak8 (epoch)', ak8_count, epoch),
                        ('Entries/eval_ak8_legacy (epoch)', legacy_count, epoch)]
             if metrics['ak8_accuracy'] is not None:
